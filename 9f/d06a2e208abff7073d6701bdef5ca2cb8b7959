@@ -1,0 +1,33 @@
+Cargo.lock
+  s_fb10cd96446401::t_b004daa9feb59f 1909
+Cargo.toml
+  s_fb10cd96446401::t_5e3367ae326ad0 3
+README.md
+  s_fb10cd96446401::t_332994e70d7c8f 7,13,19,22
+docs/GUIDE.md
+  s_fb10cd96446401::t_8ac345bee62785 13,17-21,26-27,40,84,89,110,112,114,116-134,138
+scripts/install.ps1
+  s_fb10cd96446401::t_ad1e6f16dfdc06 4
+scripts/install.sh
+  s_fb10cd96446401::t_f3646850cdf0af 57
+tests/install.ps1
+  s_fb10cd96446401::t_e48b6041a57333 28,35,67
+tests/install.sh
+  s_fb10cd96446401::t_2b456b99bf3ee5 14,33,36
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9fd06a2e208abff7073d6701bdef5ca2cb8b7959",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
