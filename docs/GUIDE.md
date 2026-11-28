@@ -10,21 +10,21 @@ The installer verifies the native release archive against its SHA-256 manifest, 
 
 ### Manual download
 
-Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.2.0 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.2.0)
+Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.2.1 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.2.1)
 
 | Device | Archive |
 | --- | --- |
-| macOS 14+ on Apple Silicon | `xx-0.2.0-macos-arm64.tar.gz` |
-| macOS 14+ on Intel | `xx-0.2.0-macos-x86_64.tar.gz` |
-| GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.2.0-linux-x86_64.tar.gz` |
-| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.2.0-linux-arm64.tar.gz` |
-| Windows on x86-64 | `xx-0.2.0-windows-x86_64.zip` |
+| macOS 14+ on Apple Silicon | `xx-0.2.1-macos-arm64.tar.gz` |
+| macOS 14+ on Intel | `xx-0.2.1-macos-x86_64.tar.gz` |
+| GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.2.1-linux-x86_64.tar.gz` |
+| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.2.1-linux-arm64.tar.gz` |
+| Windows on x86-64 | `xx-0.2.1-windows-x86_64.zip` |
 
 For example, on an Apple Silicon Mac, run these commands in the download directory. The first command prints the archive digest for comparison with its entry in `SHA256SUMS`.
 
 ```sh
-shasum -a 256 xx-0.2.0-macos-arm64.tar.gz
-tar -xzf xx-0.2.0-macos-arm64.tar.gz
+shasum -a 256 xx-0.2.1-macos-arm64.tar.gz
+tar -xzf xx-0.2.1-macos-arm64.tar.gz
 ./xx demo
 ```
 
@@ -37,7 +37,7 @@ The commands below use `xx` for an executable on your PATH. From the extracted f
 Build with Rust 1.88 or later and a native C compiler. The macOS build uses the Xcode Command Line Tools for its ScreenCaptureKit bridge. With Cargo installed, this command builds the tagged release and installs the executable in Cargo’s binary directory.
 
 ```sh
-cargo install --git https://github.com/Luthiraa/xx.git --tag v0.2.0 --locked xx
+cargo install --git https://github.com/Luthiraa/xx.git --tag v0.2.1 --locked xx
 ```
 
 To build in a local checkout instead, run the following commands.
@@ -81,12 +81,12 @@ Chat, microphone status, voice audio and pixels share the invitation-authenticat
 | --- | --- |
 | macOS 14+ | ScreenCaptureKit captures the selected window. Grant Screen Recording permission to the hosting terminal when prompted and reopen it if required. |
 | Windows 10 version 2004+ or Windows 11 | Windows Graphics Capture captures the selected window through Direct3D. |
-| Linux X11 | XComposite reads the selected window’s backing pixmap. Requires a truecolor X server with the Composite extension. |
+| Linux X11 | XComposite reads the selected window’s backing pixmap. With the DAMAGE extension, capture sleeps until the window changes. Other truecolor X servers with Composite use timed capture. |
 | Linux Wayland | The desktop’s ScreenCast portal presents its system window picker. Requires a portal backend that offers window sources, PipeWire, and GStreamer with `gst-launch-1.0`, `pipewiresrc`, `videorate`, `videoconvert`, `videoscale`, and `pnmenc`. |
 
 A pane is a fixed rectangle in the preview. Reselect it after rearranging splits or resizing the source window. To share a tab, keep it visible in the source window and run `xx` in another window. For exact bounds, use `xx share --window ID --crop X,Y,W,H`. `xx windows` lists IDs. Crop coordinates use capture pixels after scaling.
 
-Kitty renders changed areas of the image directly. iTerm2 and WezTerm receive inline PNG images. Windows Terminal with SIXEL support, mlterm and other SIXEL viewers can render a 216-color raster. Other terminals use truecolor half-blocks at two samples per cell. Choose a renderer explicitly with `xx join --renderer kitty|iterm|sixel|blocks`. Run the viewer directly in its terminal emulator for full-resolution graphics.
+Kitty renders changed areas of the image directly. iTerm2 and WezTerm receive inline PNG tiles for small changes. Tile edges align with both source pixels and terminal cells. Dense changes and window resizes redraw the whole image. Windows Terminal with SIXEL support, mlterm and other SIXEL viewers can render a 216-color raster. Other terminals use truecolor half-blocks at two samples per cell. Choose a renderer explicitly with `xx join --renderer kitty|iterm|sixel|blocks`. Run the viewer directly in its terminal emulator for full-resolution graphics.
 
 ## Direct networking
 
@@ -107,17 +107,32 @@ The endpoints negotiate their pixel format inside the pinned TLS 1.3 connection.
 
 Capture keeps the newest unsent frame. The sender adjusts how many updates may await acknowledgements, up to 32. When large updates slow down, it gradually increases the limit again to avoid a burst of stale frames. The viewer can decrypt one update ahead while drawing.
 
-Native Kitty can move existing pixels during scrolling and apply corrections in the same terminal update. Truecolor half-blocks and SIXEL with known cell dimensions repaint the cells covering changed regions. Idle sessions exchange a heartbeat each second and detect a lost network path with a 12-second timeout.
+Native Kitty can move existing pixels during scrolling and apply corrections in the same terminal update. Truecolor half-blocks and SIXEL with known cell dimensions repaint the cells covering changed regions. Idle sessions exchange a heartbeat each second. A transfer may take longer than 12 seconds while bytes keep arriving. An uninterrupted 12-second stall ends the session.
 
-In a release-build comparison on Apple Silicon, a synthetic 1920 × 1080 source produced 120 updates per second. Frames travelled through both TLS endpoints, with an imposed 40 ms delay each way, into Kitty 0.45’s native graphics parser. Latency below runs from source frame generation to completion of parsing.
+### 1080p measurements
 
-| Workload | Previous fps | Current fps | Previous 95th-percentile latency | Current 95th-percentile latency |
-| --- | ---: | ---: | ---: | ---: |
-| Scrolling terminal text | 74 | 120 | 125 ms | 49 ms |
-| Moving FFmpeg `testsrc2` pattern | 37 | 65 | 107 ms | 90 ms |
+These measurements compare v0.2.0 and v0.2.1 release builds on Apple Silicon. The cursor is 9 × 17 pixels on a 1920 × 1080 text image with a matching viewport in a 192-column terminal.
 
-Requesting 240 fps raised scrolling throughput to 155 fps on the same simulated connection and increased 95th-percentile latency to 97 ms. Desktop capture and physical display refresh add their own timing.
+| Workload and measurement | v0.2.0 | v0.2.1 |
+| --- | ---: | ---: |
+| Cursor update, median frame publication through local TLS and iTerm-compatible output generation | 2.54 ms | 0.179 ms |
+| Cursor update, bytes written to the terminal | 1,425,836 | 2,236 |
+| Scrolling text by 128 pixels, compressed pixel payload | 211,878 bytes | 21,828 bytes |
+| Scrolling an FFmpeg test pattern by 128 pixels into a blank band, compressed pixel payload | 152,247 bytes | 178 bytes |
+| Continuous FFmpeg motion, median time to encode a frame | 2.13 ms | 1.92 ms |
+
+The cursor benchmark sends each frame through both authenticated TLS endpoints, decodes the pixels and generates inline PNG commands. Cursor latency is the median of three runs of 100 updates each. It excludes desktop capture, network transit, emulator painting and display refresh. A separate renderer-only test on the same grid took 2.04 ms to generate a cursor update in v0.2.0 and 6.79 µs in v0.2.1. A full redraw took about 2.02 ms in both. Fractional viewport scaling can require larger tiles.
+
+Run the following benchmark in a source checkout. It uses a generated HD image by default. Set `XX_BENCH_RGB` to a 1920 × 1080 packed RGB file to use your own image.
+
+```sh
+cargo test --release --locked hd_cursor_latency -- --ignored --nocapture
+```
+
+The blank-band test uses the first 1920 × 1080 RGB frame from FFmpeg’s `testsrc2`, moves its lower 952 rows to the top, and fills the bottom 128 rows with black. The payload sizes count compressed frame data before protocol headers and TLS. The separate continuous-motion test uses 47 consecutive transitions and checks every decoded frame against the source.
+
+A separate test fed a 120 Hz HD source through both TLS peers and Kitty 0.45’s native graphics parser, with 40 ms of simulated delay each way. Scrolling text went from 116 to 120 fps, and continuous `testsrc2` motion went from 47 to 49 fps. Each result is the median of three runs. The final parsed image matched all 2,073,600 source pixels in each run. Physical display refresh and desktop capture are outside these measurements.
 
 ## Validation
 
-In a source checkout, run `cargo test --release --locked` for authentication, frame integrity, pane selection, chat, voice, backpressure, and disconnect checks. On macOS or Linux, `python3 tests/chat_pty.py ./target/release/xx` exercises chat and terminal restoration with the built executable. The TCP integration check needs permission to bind a loopback socket.
+In a source checkout, run `cargo test --release --locked` for authentication, frame integrity, pane selection, chat, voice, backpressure, and disconnect checks. On macOS or Linux, `python3 tests/chat_pty.py ./target/release/xx` exercises chat and terminal restoration with the built executable. The TCP integration check needs permission to bind a loopback socket. On Linux, `xvfb-run -a cargo test --release --locked --test x11_capture -- --ignored` verifies idle capture, redraw, resize and window closure.

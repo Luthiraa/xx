@@ -54,7 +54,7 @@ linux_dependencies() {
 }
 
 main() {
-    tag=v0.2.0
+    tag=v0.2.1
     case "$(uname -s)/$(uname -m)" in
         Darwin/arm64) platform=macos-arm64;;
         Darwin/x86_64) platform=macos-x86_64;;
