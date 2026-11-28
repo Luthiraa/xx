@@ -6,7 +6,7 @@ rust-version = "1.88"
 description = "Direct, encrypted terminal-to-terminal pixel sharing"
 repository = "https://github.com/Luthiraa/xx"
 readme = "README.md"
-include = ["Cargo.toml", "Cargo.lock", "build.rs", "src/**", "tests/**", "README.md", "docs/GUIDE.md"]
+include = ["Cargo.toml", "Cargo.lock", "build.rs", "src/**", "tests/**", "scripts/**", "README.md", "docs/GUIDE.md"]
 
 [dependencies]
 anyhow = "1"

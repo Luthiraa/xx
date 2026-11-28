@@ -4,6 +4,12 @@ Share a terminal window or pane as live pixels over a direct, end-to-end encrypt
 
 ## Installation
 
+The repository and release downloads are private. Sign in to GitHub CLI with an account that has read access (`gh auth login`). Then run the install command for your shell on each device. [Install commands](../README.md)
+
+The installer verifies the native release archive against its SHA-256 manifest, installs the executable for the current user, and sets up FFmpeg for voice. On macOS it uses Homebrew when the audio tools are missing. On Debian/Ubuntu, Fedora, and Arch Linux it installs missing audio and GStreamer capture packages through the system package manager. Wayland window selection also requires a working desktop portal for the compositor. On Windows it uses WinGet when the audio tools are missing. Dependency installation may prompt for administrator access. Open a new terminal and run `xx --version` and `xx demo`.
+
+### Manual download
+
 Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.2.0 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.2.0)
 
 | Device | Archive |
@@ -11,6 +17,7 @@ Download the archive for each device and extract it into a directory of your cho
 | macOS 14+ on Apple Silicon | `xx-0.2.0-macos-arm64.tar.gz` |
 | macOS 14+ on Intel | `xx-0.2.0-macos-x86_64.tar.gz` |
 | GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.2.0-linux-x86_64.tar.gz` |
+| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.2.0-linux-arm64.tar.gz` |
 | Windows on x86-64 | `xx-0.2.0-windows-x86_64.zip` |
 
 For example, on an Apple Silicon Mac, run these commands in the download directory. The first command prints the archive digest for comparison with its entry in `SHA256SUMS`.
