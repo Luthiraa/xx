@@ -1,0 +1,574 @@
+use crate::{
+    pixels::{Frame, Rect},
+    render::{CLEAR, MINT, Mode, RESET, Renderer, viewport},
+};
+use anyhow::{Context, Result, bail};
+use std::{io::Write, time::Duration};
+use termina::{
+    Event, PlatformTerminal, Terminal, WindowSize,
+    escape::csi::{Csi, Window},
+    event::{KeyCode, KeyEventKind, Modifiers, MouseButton, MouseEventKind},
+};
+use tokio::sync::mpsc;
+use unicode_width::UnicodeWidthChar;
+
+fn fit_line(text: &str, columns: usize) -> (&str, usize) {
+    let mut used = 0;
+    for (i, c) in text.char_indices() {
+        let width = c.width().unwrap_or(0);
+        if used + width > columns {
+            return (&text[..i], used);
+        }
+        used += width;
+    }
+    (text, used)
+}
+
+pub struct Ui {
+    term: PlatformTerminal,
+    pub renderer: Renderer,
+    cell: Option<(u16, u16)>,
+}
+pub struct Input(mpsc::Receiver<Event>);
+const RESTORE: &str =
+    "\x1b[?2026l\x1b[?1000l\x1b[?1002l\x1b[?1006l\x1b[?2004l\x1b[0m\x1b[?25h\x1b[?1049l";
+#[derive(Debug)]
+pub struct Quit;
+impl std::fmt::Display for Quit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "session closed")
+    }
+}
+impl std::error::Error for Quit {}
+impl Drop for Ui {
+    fn drop(&mut self) {
+        let _ = self.renderer.clear(&mut self.term);
+        let _ = write!(self.term, "{RESTORE}");
+        let _ = self.term.flush();
+        let _ = self.term.enter_cooked_mode();
+    }
+}
+impl Ui {
+    pub fn open(mode: Mode) -> Result<(Self, Input)> {
+        let mut term = PlatformTerminal::new().context("open xx in an interactive terminal")?;
+        term.enter_raw_mode()?;
+        let mut ui = Self {
+            term,
+            renderer: Renderer::new(mode),
+            cell: None,
+        };
+        ui.term.set_panic_hook(|out| {
+            let _ = out.write_all(RESTORE.as_bytes());
+        });
+        write!(ui.term, "\x1b[?1049h\x1b[?25l\x1b[?2004h{CLEAR}")?;
+        if ui.renderer.mode == Mode::Sixel {
+            write!(ui.term, "\x1b[16t")?;
+            ui.term.flush()?;
+            let filter = |e: &Event| matches!(e,Event::Csi(Csi::Window(w)) if matches!(**w,Window::ReportCellSizePixelsResponse{..}));
+            if ui.term.poll(filter, Some(Duration::from_millis(120)))?
+                && let Event::Csi(Csi::Window(response)) = ui.term.read(filter)?
+                && let Window::ReportCellSizePixelsResponse {
+                    width: Some(w),
+                    height: Some(h),
+                } = *response
+                && (1..=256).contains(&w)
+                && (1..=256).contains(&h)
+            {
+                ui.cell = Some((w as u16, h as u16))
+            }
+        }
+        ui.term.flush()?;
+        let reader = ui.term.event_reader();
+        let (tx, rx) = mpsc::channel(64);
+        std::thread::spawn(move || {
+            while let Ok(e) = reader.read(|_| true) {
+                if tx.blocking_send(e).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok((ui, Input(rx)))
+    }
+    pub(crate) fn size(&self) -> Result<WindowSize> {
+        let mut s = self.term.get_dimensions()?;
+        if s.cols == 0 {
+            s.cols = 80
+        }
+        if s.rows == 0 {
+            s.rows = 24
+        }
+        if let Some((cw, ch)) = self.cell {
+            s.pixel_width = s.cols.checked_mul(cw);
+            s.pixel_height = s.rows.checked_mul(ch)
+        }
+        Ok(s)
+    }
+    pub fn page(&mut self, title: &str, body: &str) -> Result<()> {
+        write!(
+            self.term,
+            "{CLEAR}\r\n  {MINT}xx{RESET}   {title}\r\n\r\n{body}"
+        )?;
+        self.term.flush()?;
+        Ok(())
+    }
+    pub fn clear_view(&mut self) -> Result<()> {
+        self.renderer.clear(&mut self.term)?;
+        write!(self.term, "\x1b[?25l")?;
+        self.term.flush()?;
+        Ok(())
+    }
+
+    pub fn session_panel(
+        &mut self,
+        lines: &[String],
+        title: &str,
+        footer: &str,
+        composing: bool,
+    ) -> Result<()> {
+        let s = self.size()?;
+        write!(self.term, "\x1b[?25l{CLEAR}")?;
+        let mut cursor_column = 1;
+        for (row, line) in lines
+            .iter()
+            .take(s.rows.saturating_sub(2).into())
+            .enumerate()
+        {
+            let (line, used) = fit_line(line, usize::from(s.cols.saturating_sub(1)));
+            write!(self.term, "\x1b[{};1H{line}", row + 2)?;
+            cursor_column = used + 1;
+        }
+        self.bar(s, title, footer)?;
+        if composing && s.rows >= 3 {
+            write!(self.term, "\x1b[{};{cursor_column}H\x1b[?25h", s.rows - 1)?;
+        }
+        self.term.flush()?;
+        Ok(())
+    }
+
+    pub fn session_bars(&mut self, title: &str, footer: &str) -> Result<()> {
+        self.bar(self.size()?, title, footer)?;
+        self.term.flush()?;
+        Ok(())
+    }
+    fn bar(&mut self, s: WindowSize, title: &str, footer: &str) -> Result<()> {
+        let cols = usize::from(s.cols.saturating_sub(1));
+        write!(
+            self.term,
+            "\x1b[1;1H\x1b[2K{MINT}{}{RESET}\x1b[{};1H\x1b[2K\x1b[2m{}{RESET}",
+            fit_line(title, cols).0,
+            s.rows,
+            fit_line(footer, cols).0
+        )?;
+        Ok(())
+    }
+    pub fn view(
+        &mut self,
+        f: &Frame,
+        p: Option<&crate::pixels::Patch>,
+        title: &str,
+        footer: &str,
+        update: bool,
+    ) -> Result<()> {
+        let s = self.size()?;
+        let layout = self.renderer.draw(&mut self.term, s, f, p)?;
+        if layout || update {
+            self.bar(s, title, footer)?
+        }
+        self.term.flush()?;
+        Ok(())
+    }
+    pub async fn choose(
+        &mut self,
+        input: &mut Input,
+        title: &str,
+        items: &[String],
+    ) -> Result<usize> {
+        if items.is_empty() {
+            bail!("no visible windows found")
+        }
+        let mut sel: usize = 0;
+        loop {
+            let s = self.size()?;
+            let rows = usize::from(s.rows.saturating_sub(8).max(1)).min(items.len());
+            let start = sel.saturating_sub(rows / 2).min(items.len() - rows);
+            let mut body = String::new();
+            for (i, label) in items.iter().enumerate().skip(start).take(rows) {
+                let name: String = label
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(s.cols.saturating_sub(6) as usize)
+                    .collect();
+                if i == sel {
+                    body += &format!("  {MINT}▸ {name}{RESET}\r\n")
+                } else {
+                    body += &format!("    {name}\r\n")
+                }
+            }
+            body += "\r\n  ↑ ↓  select     enter  open     q  quit";
+            self.page(title, &body)?;
+            match input.key().await? {
+                KeyCode::Down | KeyCode::Char('j') => sel = (sel + 1) % items.len(),
+                KeyCode::Up | KeyCode::Char('k') => sel = (sel + items.len() - 1) % items.len(),
+                KeyCode::Enter => return Ok(sel),
+                KeyCode::Char('q') => return Err(Quit.into()),
+                _ => {}
+            }
+        }
+    }
+    pub async fn pane(&mut self, input: &mut Input, f: &Frame) -> Result<Rect> {
+        write!(self.term, "\x1b[?1002h\x1b[?1006h")?;
+        let selected = self.select_pane(input, f).await;
+        write!(self.term, "\x1b[?1002l\x1b[?1006l")?;
+        self.renderer.clear(&mut self.term)?;
+        self.term.flush()?;
+        selected
+    }
+
+    async fn select_pane(&mut self, input: &mut Input, source: &Frame) -> Result<Rect> {
+        let mut selection = PaneSelection::default();
+        let mut preview = source.clone();
+        let mut painted = None;
+        let mut borders = Vec::new();
+        let mut next_draw = tokio::time::Instant::now();
+        loop {
+            let size = self.size()?;
+            let bounds = viewport(size, source);
+            let mark = selection.area();
+            let ready = selection.end.is_some();
+            let state = (size, mark, ready);
+            let hint = if ready {
+                "[Reset]  [Share]   Enter share   r reset   q cancel"
+            } else if mark.is_some() {
+                "[Reset]  Click opposite corner   r reset   q cancel"
+            } else {
+                "[Reset]  Drag or click two corners   q cancel"
+            };
+            if painted != Some(state) && tokio::time::Instant::now() >= next_draw {
+                let resized = painted.is_none_or(|(old, _, _)| old != size);
+                let mut dirty = std::mem::take(&mut borders);
+                for &edge in &dirty {
+                    paint_pane_edge(&mut preview, source, edge, false);
+                }
+                if let Some(area) = mark {
+                    let blocks = self.renderer.mode == Mode::Blocks;
+                    let pen_w = source.w.div_ceil(bounds.w * if blocks { 1 } else { 4 });
+                    let pen_h = source.h.div_ceil(bounds.h * if blocks { 2 } else { 8 });
+                    borders = pane_edges(area, pen_w, pen_h);
+                    for &edge in &borders {
+                        paint_pane_edge(&mut preview, source, edge, true);
+                        if !dirty.contains(&edge) {
+                            dirty.push(edge);
+                        }
+                    }
+                }
+                if resized {
+                    self.renderer.draw(&mut self.term, size, &preview, None)?;
+                } else {
+                    // iTerm encodes a whole PNG. SIXEL without cell metrics repaints the whole image.
+                    if self.renderer.mode == Mode::Iterm
+                        || (self.renderer.mode == Mode::Sixel
+                            && (size.pixel_width.is_none() || size.pixel_height.is_none()))
+                    {
+                        dirty.truncate(1);
+                    }
+                    for edge in dirty {
+                        let patch = preview.encode(edge)?;
+                        self.renderer
+                            .draw(&mut self.term, size, &preview, Some(&patch))?;
+                    }
+                }
+                self.bar(size, " xx   SELECT PANE", hint)?;
+                self.term.flush()?;
+                painted = Some(state);
+                next_draw = tokio::time::Instant::now() + Duration::from_millis(16);
+            }
+            let event = if painted == Some(state) {
+                input.event().await?
+            } else {
+                tokio::select! {
+                    biased;
+                    _ = tokio::time::sleep_until(next_draw) => continue,
+                    event = input.event() => event?,
+                }
+            };
+            match event {
+                Event::Key(k) => match k.code {
+                    KeyCode::Char('q' | 'Q') => return Err(Quit.into()),
+                    KeyCode::Char('r' | 'R') => selection = PaneSelection::default(),
+                    KeyCode::Enter if ready => return Ok(mark.unwrap()),
+                    _ => {}
+                },
+                Event::Mouse(m) => {
+                    let size = self.size()?;
+                    let bounds = viewport(size, source);
+                    let (x, y) = (usize::from(m.column), usize::from(m.row));
+                    let down = m.kind == MouseEventKind::Down(MouseButton::Left);
+                    if down && y + 1 == usize::from(size.rows) {
+                        let hit = |label: &str| {
+                            x < usize::from(size.cols.saturating_sub(1))
+                                && hint
+                                    .find(label)
+                                    .is_some_and(|start| (start..start + label.len()).contains(&x))
+                        };
+                        if hit("[Reset]") {
+                            selection = PaneSelection::default();
+                        } else if hit("[Share]") && ready {
+                            return Ok(mark.unwrap());
+                        }
+                        continue;
+                    }
+                    let inside = (bounds.x..bounds.x + bounds.w).contains(&x)
+                        && (bounds.y..bounds.y + bounds.h).contains(&y);
+                    if down && inside {
+                        selection.press(pane_cell(source, bounds, x, y));
+                    } else if selection.pressed
+                        && matches!(
+                            m.kind,
+                            MouseEventKind::Drag(MouseButton::Left)
+                                | MouseEventKind::Up(MouseButton::Left)
+                        )
+                    {
+                        selection.extend(pane_cell(source, bounds, x, y));
+                        selection.pressed = m.kind == MouseEventKind::Drag(MouseButton::Left);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct PaneSelection {
+    anchor: Option<Rect>,
+    end: Option<Rect>,
+    pressed: bool,
+}
+
+impl PaneSelection {
+    fn press(&mut self, cell: Rect) {
+        self.pressed = true;
+        if self.anchor.is_none() || self.end.is_some() {
+            self.anchor = Some(cell);
+            self.end = None;
+        } else {
+            self.extend(cell);
+        }
+    }
+
+    fn extend(&mut self, cell: Rect) {
+        self.end = (self.anchor != Some(cell)).then_some(cell);
+    }
+
+    fn area(&self) -> Option<Rect> {
+        let first = self.anchor?;
+        let last = self.end.unwrap_or(first);
+        let x = first.x.min(last.x);
+        let y = first.y.min(last.y);
+        Some(Rect {
+            x,
+            y,
+            w: (first.x + first.w).max(last.x + last.w) - x,
+            h: (first.y + first.h).max(last.y + last.h) - y,
+        })
+    }
+}
+
+// A terminal cell covers a range of source pixels. Store that range so a terminal
+// resize can redraw both corners without changing the pixels the user selected.
+fn pane_cell(frame: &Frame, bounds: Rect, x: usize, y: usize) -> Rect {
+    let col = x.saturating_sub(bounds.x).min(bounds.w - 1);
+    let row = y.saturating_sub(bounds.y).min(bounds.h - 1);
+    let x = col * frame.w / bounds.w;
+    let y = row * frame.h / bounds.h;
+    Rect {
+        x,
+        y,
+        w: ((col + 1) * frame.w / bounds.w - x).max(1),
+        h: ((row + 1) * frame.h / bounds.h - y).max(1),
+    }
+}
+
+fn pane_edges(area: Rect, width: usize, height: usize) -> Vec<Rect> {
+    let w = width.min(area.w);
+    let h = height.min(area.h);
+    let mut edges = vec![Rect { h, ..area }];
+    if area.h > h {
+        edges.push(Rect {
+            y: area.y + area.h - h,
+            h,
+            ..area
+        });
+    }
+    if area.h > 2 * h {
+        let side = Rect {
+            w,
+            y: area.y + h,
+            h: area.h - 2 * h,
+            ..area
+        };
+        edges.push(side);
+        if area.w > w {
+            edges.push(Rect {
+                x: area.x + area.w - w,
+                ..side
+            });
+        }
+    }
+    edges
+}
+
+fn paint_pane_edge(preview: &mut Frame, source: &Frame, edge: Rect, highlight: bool) {
+    for y in edge.y..edge.y + edge.h {
+        let start = (y * source.w + edge.x) * 3;
+        let range = start..start + edge.w * 3;
+        let src = &source.rgb[range.clone()];
+        let dst = &mut preview.rgb[range];
+        if highlight {
+            for (rgb, out) in src
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(dst.as_chunks_mut::<3>().0)
+            {
+                // Keep the edge visible against both light and dark windows.
+                *out = if u16::from(rgb[0]) + 2 * u16::from(rgb[1]) + u16::from(rgb[2]) < 512 {
+                    [115, 255, 189]
+                } else {
+                    [9, 39, 29]
+                };
+            }
+        } else {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+impl Input {
+    async fn event(&mut self) -> Result<Event> {
+        let e = self.session_event().await?;
+        if matches!(&e, Event::Key(k) if k.code == KeyCode::Escape) {
+            return Err(Quit.into());
+        }
+        Ok(e)
+    }
+    pub(crate) async fn session_event(&mut self) -> Result<Event> {
+        loop {
+            let e = self.0.recv().await.context("terminal closed")?;
+            if let Event::Key(k) = &e {
+                if k.kind == KeyEventKind::Release {
+                    continue;
+                }
+                if k.code == KeyCode::Char('c') && k.modifiers.contains(Modifiers::CONTROL) {
+                    return Err(Quit.into());
+                }
+            }
+            return Ok(e);
+        }
+    }
+    async fn key(&mut self) -> Result<KeyCode> {
+        loop {
+            if let Event::Key(k) = self.event().await? {
+                return Ok(k.code);
+            }
+        }
+    }
+    pub async fn quit(&mut self) -> Result<()> {
+        loop {
+            if self.key().await? == KeyCode::Char('q') {
+                return Ok(());
+            }
+        }
+    }
+    pub async fn invitation(&mut self) -> Result<String> {
+        let mut s = String::new();
+        loop {
+            match self.event().await? {
+                Event::Paste(v) => s.push_str(v.trim()),
+                Event::Key(k) => match k.code {
+                    KeyCode::Enter if !s.is_empty() => return Ok(s),
+                    KeyCode::Backspace => {
+                        s.pop();
+                    }
+                    KeyCode::Char(c) if c.is_ascii_graphic() => s.push(c),
+                    _ => {}
+                },
+                _ => {}
+            }
+            if s.len() > 1024 {
+                bail!("invitation too long")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pane_tests {
+    use super::*;
+
+    #[test]
+    fn opposite_corners_select_source_pixels_in_either_direction() {
+        let f = Frame {
+            w: 1919,
+            h: 1079,
+            ..Frame::default()
+        };
+        let bounds = Rect {
+            x: 4,
+            y: 2,
+            w: 100,
+            h: 30,
+        };
+        let top = pane_cell(&f, bounds, 4, 2);
+        let bottom = pane_cell(&f, bounds, 103, 31);
+        let mut s = PaneSelection::default();
+        s.press(bottom);
+        s.extend(bottom);
+        s.pressed = false;
+        s.press(bottom);
+        assert!(
+            s.end.is_none(),
+            "a double-click must leave the first corner pending"
+        );
+        s.press(top);
+        assert_eq!(s.area(), Some(f.rect()));
+        s = PaneSelection::default();
+        s.press(top);
+        s.extend(pane_cell(&f, bounds, 200, 70));
+        assert_eq!(s.area(), Some(f.rect()), "a drag can end outside the image");
+        s = PaneSelection::default();
+        assert!(s.area().is_none() && !s.pressed);
+    }
+
+    #[test]
+    fn resetting_the_outline_restores_the_full_preview() {
+        let source = Frame {
+            w: 23,
+            h: 15,
+            rgb: vec![255; 23 * 15 * 3],
+        };
+        let mut preview = source.clone();
+        let area = Rect {
+            x: 3,
+            y: 1,
+            w: 17,
+            h: 11,
+        };
+        let edges = pane_edges(area, 2, 3);
+        for &edge in &edges {
+            paint_pane_edge(&mut preview, &source, edge, true);
+        }
+        for y in 0..source.h {
+            for x in 0..source.w {
+                let border = (3..20).contains(&x)
+                    && (1..12).contains(&y)
+                    && (!(5..18).contains(&x) || !(4..9).contains(&y));
+                assert_eq!(preview.rgb[(y * source.w + x) * 3] != 255, border);
+            }
+        }
+        for edge in edges {
+            paint_pane_edge(&mut preview, &source, edge, false);
+        }
+        assert_eq!(preview.rgb, source.rgb);
+    }
+}

@@ -1,0 +1,366 @@
+mod capture;
+mod comms;
+mod peer;
+mod pixels;
+mod render;
+mod session;
+mod stream;
+mod ui;
+mod voice;
+
+use anyhow::{Context, Result, ensure};
+use clap::{Args, Parser, Subcommand};
+use peer::{Host, Invite};
+use pixels::{Frame, Rect};
+use render::Mode;
+use std::{io::IsTerminal, sync::Arc, time::Duration};
+use tokio::{
+    io::AsyncWriteExt,
+    net::{TcpListener, TcpStream},
+    time::{self, Instant, timeout},
+};
+use ui::{Input, Ui};
+
+#[derive(Parser)]
+#[command(
+    name = "xx",
+    version,
+    about = "Live, end-to-end encrypted terminal pixel sharing"
+)]
+struct Cli {
+    #[arg(long, value_enum, global = true, default_value = "auto")]
+    renderer: Mode,
+    #[command(subcommand)]
+    cmd: Option<Action>,
+}
+#[derive(Subcommand)]
+enum Action {
+    /// Select a terminal window and invite one viewer.
+    Share(Share),
+    /// Paste a private invitation to view a live stream.
+    Join,
+    /// List the window IDs available for sharing.
+    Windows,
+    /// Run both encrypted endpoints locally with an animated test image.
+    Demo {
+        /// Animation rate in frames per second (1–240).
+        #[arg(long, default_value_t = capture::DEFAULT_FPS, value_parser = capture::parse_fps)]
+        fps: u32,
+    },
+}
+#[derive(Args)]
+struct Share {
+    /// Choose a rectangle in a local pixel preview.
+    #[arg(long, conflicts_with = "crop")]
+    pane: bool,
+    /// Fixed pane rectangle in capture pixels, X,Y,W,H.
+    #[arg(long)]
+    crop: Option<Rect>,
+    /// Select a window ID from xx windows.
+    #[arg(long)]
+    window: Option<String>,
+    /// Direct TCP listener.
+    #[arg(long, default_value = "0.0.0.0:0")]
+    listen: String,
+    /// Address to put in the invitation, HOST or HOST:PORT.
+    #[arg(long)]
+    advertise: Option<String>,
+    /// Maximum capture rate in frames per second (1–240).
+    #[arg(long, default_value_t = capture::DEFAULT_FPS, value_parser = capture::parse_fps)]
+    fps: u32,
+    /// Maximum capture dimension in pixels.
+    #[arg(long,default_value_t=1920,value_parser=clap::value_parser!(u32).range(64..=2560))]
+    edge: u32,
+}
+async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
+    let id = if let Some(id) = o.window {
+        id
+    } else {
+        ui.page("Choose a terminal window", "  Loading windows…")?;
+        let windows = tokio::select! {res=capture::list()=>res?,res=input.quit()=>return res};
+        if windows.first().is_some_and(|w| w.0 == "portal") {
+            "portal".into()
+        } else {
+            let labels = windows.iter().map(|w| w.1.clone()).collect::<Vec<_>>();
+            windows[ui
+                .choose(
+                    input,
+                    "Choose a source window (keep xx in a separate window)",
+                    &labels,
+                )
+                .await?]
+                .0
+                .clone()
+        }
+    };
+    ui.page(
+        "Starting capture",
+        "  Waiting for the selected window…    q  cancel",
+    )?;
+    let mut src = capture::start(id.clone(), o.fps, o.edge as usize);
+    let mut frames = src.frames.clone();
+    let first = tokio::select! {biased;
+        r=&mut src.worker=>return r?,
+        r=frames.wait_for(|f|f.is_some())=>r?.as_ref().unwrap().clone(),
+        r=input.quit()=>return r
+    };
+    let crop = if o.pane {
+        Some(ui.pane(input, &first).await?)
+    } else {
+        o.crop
+    };
+    if let Some(r) = crop {
+        ensure!(
+            r.inside(first.w, first.h),
+            "crop exceeds the {} × {} px capture",
+            first.w,
+            first.h
+        )
+    }
+    let ln = TcpListener::bind(o.listen)
+        .await
+        .context("opening the direct TCP listener")?;
+    let host = Host::new(peer::advertised(ln.local_addr()?, o.advertise.as_deref())?)?;
+    ui.page("Waiting for one viewer",&format!("  Send this invitation privately. Paste it into xx join on the other terminal.\r\n\r\n{}\r\n\r\n  q  cancel",host.ticket.encode()))?;
+    let peer = tokio::select! {
+        result = host.accept(ln) => result?,
+        quit = input.quit() => return quit,
+        backend = &mut src.worker => return backend?,
+    };
+    let name = crop
+        .map(|r| format!("Pane {} × {} at ({}, {})", r.w, r.h, r.x, r.y))
+        .unwrap_or_else(|| format!("Window {id}"));
+    let enabled = peer::supports_comms(peer.get_ref().1.alpn_protocol());
+    let (local, wire) = comms::channels();
+    let screen = session::Screen::new(ui, session::Role::Sharing(&name), enabled)?;
+    let stream = stream::send_session(
+        peer,
+        frames,
+        crop.map(|r| (r, first.rect())),
+        o.fps,
+        wire,
+        |status| screen.borrow_mut().stats(status),
+    );
+    tokio::select! {
+        result = stream => peer_ended(result),
+        result = session::controls(&screen, input, local) => result,
+        backend = &mut src.worker => backend?,
+    }
+}
+async fn watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
+    ui: &mut Ui,
+    input: &mut Input,
+    peer: tokio_rustls::client::TlsStream<S>,
+    role: session::Role<'_>,
+) -> Result<()> {
+    let enabled = peer::supports_comms(peer.get_ref().1.alpn_protocol());
+    let (local, wire) = comms::channels();
+    let screen = session::Screen::new(ui, role, enabled)?;
+    let stream = stream::view_session(peer, wire, |frame, patch, status| {
+        screen.borrow_mut().pixels(frame, patch, status)
+    });
+    tokio::select! {
+        result = stream => peer_ended(result),
+        result = session::controls(&screen, input, local) => result,
+    }
+}
+async fn join(ui: &mut Ui, input: &mut Input) -> Result<()> {
+    ui.page(
+        "Join a share",
+        "  Paste the private invitation and press Enter.\r\n  Input is hidden.",
+    )?;
+    let invite = Invite::parse(&input.invitation().await?)?;
+    ui.page(
+        "Connecting directly",
+        &format!("  {}    q  cancel", invite.addr),
+    )?;
+    let peer = tokio::select! {r=async{let raw=timeout(Duration::from_secs(8),TcpStream::connect(&invite.addr)).await??;raw.set_nodelay(true)?;peer::connect(&invite,raw).await}=>r.context("connecting to sender")?,r=input.quit()=>return r};
+    watch(ui, input, peer, session::Role::Viewer).await
+}
+fn wave_background(w: usize, h: usize) -> Frame {
+    let mut row = [12, 21, 28].repeat(w);
+    for pixel in row.chunks_exact_mut(3).step_by(40) {
+        pixel.copy_from_slice(&[26, 42, 50]);
+    }
+    let grid = [26, 42, 50].repeat(w);
+    let mut rgb = Vec::with_capacity(w * h * 3);
+    for y in 0..h {
+        rgb.extend_from_slice(if y % 40 == 0 { &grid } else { &row });
+    }
+    Frame { w, h, rgb }
+}
+
+fn wave_frame(background: &Frame, t: f64) -> Frame {
+    let mut frame = background.clone();
+    let h = frame.h as f64;
+    for x in 0..frame.w {
+        let u = x as f64 * 640. / frame.w as f64;
+        let a = h * (0.48 + 0.21 * (u / 54. - t * 1.5).sin() + 0.08 * (u / 19. + t).sin());
+        let b = h * (0.52 + 0.16 * (u / 75. + t * 0.9).sin());
+        for (center, radius, color) in [(b, 1.7, [125, 142, 245]), (a, 2.2, [110, 234, 184])] {
+            let radius = radius * h / 300.;
+            for y in (center - radius).ceil() as usize..(center + radius).ceil() as usize {
+                let i = (y * frame.w + x) * 3;
+                frame.rgb[i..i + 3].copy_from_slice(&color);
+            }
+        }
+    }
+    frame
+}
+async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
+    let host = Host::new("127.0.0.1:1".into())?;
+    let ticket = host.ticket.clone();
+    let (a, b) = tokio::io::duplex(128 * 1024);
+    let background = wave_background(1920, 1080);
+    let (tx, frames) = tokio::sync::watch::channel(Some(Arc::new(wave_frame(&background, 0.))));
+    let mut workers = tokio::task::JoinSet::new();
+    workers.spawn(async move {
+        let mut peer = host.authenticate(a).await?;
+        peer.write_u8(1).await?;
+        peer.flush().await?;
+        let (mut local, wire) = comms::channels();
+        let echo = async {
+            while let Some(message) = local.incoming.recv().await {
+                if let comms::Message::Chat(_) = message {
+                    local.outgoing.try_send(message)?;
+                }
+            }
+            Ok(())
+        };
+        tokio::select! {
+            r = stream::send_session(peer, frames, None, fps, wire, |_| Ok(())) => r,
+            r = echo => r,
+        }
+    });
+    workers.spawn(async move {
+        let period = Duration::from_secs_f64(1. / f64::from(fps));
+        let start = Instant::now();
+        let mut tick = time::interval_at(start + period, period);
+        tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if tx
+                .send(Some(Arc::new(wave_frame(
+                    &background,
+                    start.elapsed().as_secs_f64(),
+                ))))
+                .is_err()
+            {
+                return Ok(());
+            }
+        }
+    });
+    let viewer = async {
+        watch(
+            ui,
+            input,
+            peer::connect(&ticket, b).await?,
+            session::Role::Demo,
+        )
+        .await
+    };
+    tokio::select! {
+        r = workers.join_next() => r.context("preview worker exited")??,
+        r = viewer => r,
+    }
+}
+async fn app(cli: Cli) -> Result<()> {
+    if matches!(cli.cmd, Some(Action::Windows)) {
+        for (id, title) in capture::list().await? {
+            println!("{id:12} {}", title.replace(char::is_control, " "))
+        }
+        return Ok(());
+    }
+    ensure!(
+        std::io::stdout().is_terminal(),
+        "open xx in an interactive terminal"
+    );
+    let (mut ui, mut input) = Ui::open(cli.renderer)?;
+    let action = if let Some(a) = cli.cmd {
+        a
+    } else {
+        let labels = [
+            "Share a window",
+            "Share a pane",
+            "Join with an invitation",
+            "Local pixel preview",
+        ]
+        .map(String::from);
+        match ui
+            .choose(&mut input, "Terminal pixel sharing", &labels)
+            .await?
+        {
+            i @ 0..=1 => {
+                let mut args = vec!["xx", "share"];
+                if i == 1 {
+                    args.push("--pane")
+                }
+                Cli::parse_from(args).cmd.unwrap()
+            }
+            2 => Action::Join,
+            _ => Action::Demo {
+                fps: capture::DEFAULT_FPS,
+            },
+        }
+    };
+    match action {
+        Action::Share(o) => share(&mut ui, &mut input, o).await,
+        Action::Join => join(&mut ui, &mut input).await,
+        Action::Demo { fps } => demo(&mut ui, &mut input, fps).await,
+        Action::Windows => unreachable!(),
+    }
+}
+async fn interrupted() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut hup = signal(SignalKind::hangup())?;
+        let mut term = signal(SignalKind::terminate())?;
+        tokio::select! {r=tokio::signal::ctrl_c()=>r,_=hup.recv()=>Ok(()),_=term.recv()=>Ok(())}
+    }
+    #[cfg(windows)]
+    {
+        tokio::signal::ctrl_c().await
+    }
+}
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    if args.get(1).is_some_and(|a| a == "_capture") {
+        return capture::native(&args[2..]);
+    }
+    let cli = Cli::parse_from(args);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            tokio::select! {r=app(cli)=>r,r=interrupted()=>Ok(r?)}
+        })
+}
+fn peer_ended(result: Result<()>) -> Result<()> {
+    if let Err(e) = &result
+        && e.downcast_ref::<std::io::Error>().is_some_and(|e| {
+            matches!(
+                e.kind(),
+                std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+            )
+        })
+    {
+        return Ok(());
+    }
+    result
+}
+fn main() {
+    if let Err(e) = run() {
+        if e.is::<ui::Quit>() {
+            return;
+        }
+        eprintln!("xx   {}", format!("{e:#}").replace(char::is_control, " "));
+        std::process::exit(1)
+    }
+}
+
+#[cfg(test)]
+mod tests;

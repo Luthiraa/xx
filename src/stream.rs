@@ -1,0 +1,367 @@
+use crate::{
+    comms, peer,
+    pixels::{Frame, Patch, Rect},
+};
+use anyhow::{Context, Result, ensure};
+use std::{collections::VecDeque, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::watch,
+    time::{self, Instant, timeout},
+};
+
+pub(crate) const TIMEOUT: Duration = Duration::from_secs(12);
+pub type Frames = watch::Receiver<Option<Arc<Frame>>>;
+
+struct SentFrame {
+    started: Instant,
+    was_idle: bool,
+    bytes: usize,
+}
+
+// Allow a frame per capture period during a round trip, plus one being drawn.
+// An ACK includes the viewer's render time, so rising ACK delay is also a
+// signal to leave the next frame in the latest-only capture slot.
+struct FrameWindow {
+    pending: VecDeque<SentFrame>,
+    limit: usize,
+    baseline: Duration,
+    period: Duration,
+    last_backoff: Option<Instant>,
+    next_increase: Option<Instant>,
+}
+
+impl FrameWindow {
+    fn new(fps: u32) -> Self {
+        Self {
+            pending: VecDeque::new(),
+            limit: 2,
+            baseline: Duration::MAX,
+            period: Duration::from_secs_f64(1.0 / f64::from(fps)),
+            last_backoff: None,
+            next_increase: None,
+        }
+    }
+
+    fn note_sent(&mut self, started: Instant, bytes: usize) {
+        self.pending.push_back(SentFrame {
+            started,
+            was_idle: self.pending.is_empty(),
+            bytes,
+        });
+    }
+
+    fn acknowledge(&mut self, now: Instant) -> Result<()> {
+        let frame = self
+            .pending
+            .pop_front()
+            .context("unexpected frame acknowledgement")?;
+        let elapsed = now - frame.started;
+        self.baseline = if frame.was_idle {
+            elapsed
+        } else {
+            self.baseline.min(elapsed)
+        };
+        // ACKs for frames already in flight describe the same backlog.
+        if self.last_backoff.is_some_and(|cut| frame.started < cut) {
+            return Ok(());
+        }
+        // Large updates span several TLS records. Following congestion, probe
+        // for more capacity once per round trip so video doesn't refill the queue in a burst.
+        let large_update = frame.bytes >= 32 * 1024;
+        if elapsed > self.baseline + (2 * self.period).max(self.baseline / 8) {
+            let keep = self.limit as u128 * self.baseline.as_nanos() / elapsed.as_nanos();
+            self.limit = keep.max(1) as usize;
+            self.last_backoff = Some(now);
+            self.next_increase = large_update.then_some(now + self.baseline);
+        } else {
+            let needed = 1 + self.baseline.as_nanos().div_ceil(self.period.as_nanos());
+            let target = needed.clamp(2, 32) as usize;
+            self.limit = self.limit.min(target);
+            if frame.was_idle || !large_update {
+                self.next_increase = None;
+            }
+            if self.limit < target && self.next_increase.is_none_or(|due| now >= due) {
+                self.limit += 1;
+                if let Some(due) = &mut self.next_increase {
+                    *due = now + self.baseline;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+pub struct Stats {
+    frames: u32,
+    bytes: usize,
+    size: (usize, usize),
+}
+impl Stats {
+    fn add(&mut self, p: &Patch) {
+        self.frames += 1;
+        self.bytes += p.data.len() + 16 + 2 * usize::from(p.shift != 0);
+        self.size = (p.w, p.h)
+    }
+    pub fn label(&mut self, elapsed: f64) -> String {
+        let text = format!(
+            "{} × {} px    {:.0} fps    {:.1} KiB/s",
+            self.size.0,
+            self.size.1,
+            self.frames as f64 / elapsed,
+            self.bytes as f64 / (1024. * elapsed)
+        );
+        self.frames = 0;
+        self.bytes = 0;
+        text
+    }
+}
+#[cfg(test)]
+pub async fn send<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    io: tokio_rustls::server::TlsStream<S>,
+    frames: Frames,
+    selection: Option<(Rect, Rect)>,
+    fps: u32,
+    status: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    send_session(io, frames, selection, fps, comms::channels().1, status).await
+}
+
+pub async fn send_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    io: tokio_rustls::server::TlsStream<S>,
+    frames: Frames,
+    selection: Option<(Rect, Rect)>,
+    fps: u32,
+    wire: comms::Wire,
+    status: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    let protocol = io.get_ref().1.alpn_protocol();
+    if peer::supports_comms(protocol) {
+        comms::session(io, wire, |screen| {
+            send_pixels(screen, frames, selection, fps, true, true, status)
+        })
+        .await
+    } else {
+        let hd = protocol == Some(peer::PIXEL_PROTOCOL);
+        let scroll = hd || protocol == Some(peer::SCROLL_PROTOCOL);
+        send_pixels(io, frames, selection, fps, hd, scroll, status).await
+    }
+}
+
+async fn send_pixels(
+    io: impl AsyncRead + AsyncWrite + Unpin,
+    mut frames: Frames,
+    selection: Option<(Rect, Rect)>,
+    fps: u32,
+    hd: bool,
+    scroll: bool,
+    mut status: impl FnMut(String) -> Result<()>,
+) -> Result<()> {
+    let mut encoder = if hd {
+        crate::pixels::Encoder::with_zstd()?
+    } else {
+        crate::pixels::Encoder::new()
+    };
+    let (mut input, mut out) = tokio::io::split(io);
+    let mut previous = Arc::new(Frame::default());
+    let mut flight = FrameWindow::new(fps);
+    let (mut last_peer, mut last_tick) = (Instant::now(), Instant::now());
+    let mut stats = Stats::default();
+    let mut tick = time::interval_at(
+        Instant::now() + Duration::from_secs(1),
+        Duration::from_secs(1),
+    );
+    tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    frames.mark_changed();
+    loop {
+        tokio::select! {
+            result = input.read_u8() => {
+                last_peer = Instant::now();
+                match result? {
+                    0 => {},
+                    1 => flight.acknowledge(last_peer)?,
+                    _ => anyhow::bail!("invalid viewer acknowledgement"),
+                }
+            }
+            _ = time::sleep_until(last_peer + TIMEOUT) => anyhow::bail!("viewer timed out"),
+            result = frames.changed(), if flight.pending.len() < flight.limit => {
+                result.context("capture source closed")?;
+                let Some(frame) = frames.borrow_and_update().clone() else { continue };
+                let view = if let Some((region, source)) = selection {
+                    ensure!(frame.rect() == source, "source dimensions changed; select the pane again");
+                    region
+                } else { frame.rect() };
+                if let Some(patch) = encoder.update(&frame, &previous, view, scroll)? {
+                    let sent = Instant::now();
+                    timeout(TIMEOUT, patch.send(&mut out)).await??;
+                    stats.add(&patch);
+                    flight.note_sent(sent, patch.data.len());
+                    previous = frame;
+                }
+            }
+            _ = tick.tick() => {
+                timeout(TIMEOUT, async {
+                    out.write_u32(0).await?;
+                    out.flush().await
+                }).await??;
+                status(stats.label(last_tick.elapsed().as_secs_f64()))?;
+                last_tick = Instant::now();
+            }
+        }
+    }
+}
+#[cfg(test)]
+pub async fn view<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    io: tokio_rustls::client::TlsStream<S>,
+    draw: impl FnMut(&Frame, Option<&Patch>, Option<String>) -> Result<()>,
+) -> Result<()> {
+    view_session(io, comms::channels().1, draw).await
+}
+
+pub async fn view_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
+    io: tokio_rustls::client::TlsStream<S>,
+    wire: comms::Wire,
+    draw: impl FnMut(&Frame, Option<&Patch>, Option<String>) -> Result<()>,
+) -> Result<()> {
+    let protocol = io.get_ref().1.alpn_protocol();
+    let redraw = wire.redraw.clone();
+    if peer::supports_comms(protocol) {
+        comms::session(io, wire, |screen| {
+            view_pixels(screen, true, true, redraw, draw)
+        })
+        .await
+    } else {
+        let hd = protocol == Some(peer::PIXEL_PROTOCOL);
+        let scroll = hd || protocol == Some(peer::SCROLL_PROTOCOL);
+        view_pixels(io, hd, scroll, redraw, draw).await
+    }
+}
+
+async fn view_pixels(
+    io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    hd: bool,
+    scroll: bool,
+    mut redraw: watch::Receiver<()>,
+    mut draw: impl FnMut(&Frame, Option<&Patch>, Option<String>) -> Result<()>,
+) -> Result<()> {
+    let (mut input, mut acknowledgements) = tokio::io::split(io);
+    // Decrypt the next update while the terminal paints. Reserve space first so
+    // a slow terminal can only have one extra update waiting in this process.
+    let (updates, mut ready) = tokio::sync::mpsc::channel(1);
+    let mut reader = tokio::task::JoinSet::new();
+    reader.spawn(async move {
+        while let Ok(slot) = updates.reserve().await {
+            let patch = timeout(TIMEOUT, Patch::read(&mut input)).await??;
+            if let Some(p) = &patch {
+                ensure!(
+                    (!p.zstd || hd) && (p.shift == 0 || scroll),
+                    "unnegotiated pixel format"
+                );
+            }
+            slot.send(patch);
+        }
+        Ok::<(), anyhow::Error>(())
+    });
+    let mut canvas = Frame::default();
+    let mut stats = Stats::default();
+    let mut last = Instant::now();
+    let mut redraw_open = true;
+    loop {
+        let p = tokio::select! {
+            update = ready.recv() => match update {
+                Some(patch) => patch,
+                None => break,
+            },
+            result = redraw.changed(), if redraw_open => {
+                redraw_open = result.is_ok();
+                if redraw_open && canvas.w > 0 {
+                    draw(&canvas, None, None)?;
+                }
+                continue;
+            }
+        };
+        if let Some(p) = &p {
+            canvas.apply(p)?;
+            stats.add(p)
+        }
+        let status = (last.elapsed() >= Duration::from_secs(1)).then(|| {
+            let s = stats.label(last.elapsed().as_secs_f64());
+            last = Instant::now();
+            s
+        });
+        draw(&canvas, p.as_ref(), status)?;
+        timeout(TIMEOUT, async {
+            acknowledgements.write_u8(u8::from(p.is_some())).await?;
+            acknowledgements.flush().await
+        })
+        .await??;
+    }
+    reader.join_next().await.context("viewer reader exited")??
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn queued_acknowledgements_cause_one_backoff() -> Result<()> {
+        let mut window = FrameWindow::new(120);
+        let start = Instant::now();
+        window.note_sent(start, 100_000);
+        window.note_sent(start + Duration::from_millis(8), 100_000);
+        window.acknowledge(start + Duration::from_millis(80))?;
+        window.note_sent(start + Duration::from_millis(80), 100_000);
+        window.acknowledge(start + Duration::from_millis(128))?;
+        let reduced = window.limit;
+        assert_eq!(reduced, 2);
+        window.note_sent(start + Duration::from_millis(129), 100_000);
+        window.acknowledge(start + Duration::from_millis(205))?;
+        assert_eq!(window.limit, reduced);
+        window.note_sent(start + Duration::from_millis(205), 100_000);
+        window.acknowledge(start + Duration::from_millis(213))?;
+        assert_eq!(window.limit, 3);
+        window.note_sent(start + Duration::from_millis(215), 100_000);
+        window.acknowledge(start + Duration::from_millis(288))?;
+        assert_eq!(window.limit, 3);
+        window.acknowledge(start + Duration::from_millis(297))?;
+        assert_eq!(window.limit, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn frame_window_fills_a_long_link_and_shrinks_when_the_viewer_stalls() -> Result<()> {
+        for (fps, tick_ms, expected_window) in [(120, 8, 11), (240, 4, 21)] {
+            let mut window = FrameWindow::new(fps);
+            let start = Instant::now();
+            let rtt = Duration::from_millis(80);
+            let mut steady_frames = 0;
+            for ms in 0..1000 {
+                let now = start + Duration::from_millis(ms);
+                if window
+                    .pending
+                    .front()
+                    .is_some_and(|frame| now - frame.started >= rtt)
+                {
+                    window.acknowledge(now)?;
+                }
+                if ms % tick_ms == 0 && window.pending.len() < window.limit {
+                    window.note_sent(now, 1024);
+                    steady_frames += usize::from(ms >= 600);
+                }
+            }
+            assert_eq!(steady_frames, 400 / tick_ms as usize);
+            assert_eq!(window.limit, expected_window);
+            let stalled = start + Duration::from_secs(2);
+            while !window.pending.is_empty() {
+                window.acknowledge(stalled)?;
+            }
+            assert_eq!(window.limit, 1);
+            window.note_sent(stalled, 1024);
+            window.acknowledge(stalled + rtt)?;
+            assert_eq!(window.limit, 2);
+            assert!(window.acknowledge(stalled + rtt).is_err());
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,809 @@
+use anyhow::{Result, bail, ensure};
+use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
+use std::io::Write;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+
+pub const MAX: usize = 2560;
+const SCROLL_FLAG: u32 = 1 << 31;
+const ZSTD_FLAG: u32 = 1 << 30;
+const TILE_FLAG: u32 = 1 << 29;
+const SPATIAL_FLAG: u32 = 1 << 28;
+const TILE_W: usize = 64;
+const TILE_H: usize = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+impl Rect {
+    pub fn inside(self, w: usize, h: usize) -> bool {
+        self.w > 0
+            && self.h > 0
+            && self.x.checked_add(self.w).is_some_and(|v| v <= w)
+            && self.y.checked_add(self.h).is_some_and(|v| v <= h)
+    }
+}
+impl std::str::FromStr for Rect {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        let v = s
+            .split(',')
+            .map(str::parse)
+            .collect::<Result<Vec<usize>, _>>()?;
+        let [x, y, w, h] = v[..] else {
+            bail!("expected X,Y,W,H")
+        };
+        let r = Self { x, y, w, h };
+        ensure!(r.inside(MAX, MAX), "crop outside supported dimensions");
+        Ok(r)
+    }
+}
+#[derive(Debug, Clone, Default)]
+pub struct Frame {
+    pub w: usize,
+    pub h: usize,
+    pub rgb: Vec<u8>,
+}
+impl Frame {
+    pub fn rect(&self) -> Rect {
+        Rect {
+            x: 0,
+            y: 0,
+            w: self.w,
+            h: self.h,
+        }
+    }
+    fn row(&self, y: usize, x: usize, w: usize) -> &[u8] {
+        let i = (y * self.w + x) * 3;
+        &self.rgb[i..i + w * 3]
+    }
+    #[cfg(test)]
+    pub fn crop(&self, r: Rect) -> Result<Self> {
+        ensure!(
+            r.inside(self.w, self.h),
+            "pane lies outside the captured window"
+        );
+        let mut rgb = Vec::with_capacity(r.w * r.h * 3);
+        for y in r.y..r.y + r.h {
+            rgb.extend_from_slice(self.row(y, r.x, r.w))
+        }
+        Ok(Self {
+            w: r.w,
+            h: r.h,
+            rgb,
+        })
+    }
+    pub fn changed(&self, prev: &Self, view: Rect) -> Option<Rect> {
+        if (self.w, self.h) != (prev.w, prev.h) {
+            return Some(view);
+        }
+        let (mut left, mut top, mut right, mut bottom) = (view.w, view.y + view.h, 0, 0);
+        for y in view.y..view.y + view.h {
+            let (a, b) = (self.row(y, view.x, view.w), prev.row(y, view.x, view.w));
+            if a == b {
+                continue;
+            }
+            top = top.min(y);
+            bottom = y + 1;
+            for x in (0..left).step_by(16) {
+                let range = x * 3..(x + 16).min(view.w) * 3;
+                if a[range.clone()] != b[range] {
+                    left = x;
+                    break;
+                }
+            }
+            let mut x = view.w;
+            while x > right {
+                let start = x.saturating_sub(16);
+                if a[start * 3..x * 3] != b[start * 3..x * 3] {
+                    right = x;
+                    break;
+                }
+                x = start;
+            }
+        }
+        (bottom > 0).then(|| Rect {
+            x: view.x + left,
+            y: top,
+            w: right - left,
+            h: bottom - top,
+        })
+    }
+    pub fn encode(&self, r: Rect) -> Result<Patch> {
+        Encoder::new().patch(self, self.rect(), r, None, 0)
+    }
+    pub fn apply(&mut self, p: &Patch) -> Result<()> {
+        let r = p.r;
+        if (self.w, self.h) != (p.w, p.h) {
+            ensure!(
+                p.shift == 0
+                    && p.tiles.is_none()
+                    && r == Rect {
+                        x: 0,
+                        y: 0,
+                        w: p.w,
+                        h: p.h
+                    },
+                "missing initial full frame"
+            );
+            self.w = p.w;
+            self.h = p.h;
+            self.rgb.resize(p.w * p.h * 3, 0);
+        }
+        let bytes = r.w * r.h * 3;
+        if let Some(filter) = p.tiles {
+            return self.apply_tiles(p, filter);
+        }
+        if p.zstd && p.shift != 0 {
+            return self.apply_copied_rows(p);
+        }
+        let inflate = |dest: &mut [u8]| -> Result<()> {
+            if p.zstd {
+                return decode_zstd(&p.data, dest);
+            }
+            let mut z = Decompress::new(true);
+            let status = z.decompress(&p.data, dest, FlushDecompress::Finish)?;
+            ensure!(
+                status == Status::StreamEnd
+                    && z.total_in() == p.data.len() as u64
+                    && z.total_out() == bytes as u64,
+                "invalid compressed pixels"
+            );
+            Ok(())
+        };
+        if r.w == self.w && p.shift == 0 {
+            let start = r.y * self.w * 3;
+            inflate(&mut self.rgb[start..start + bytes])?;
+        } else {
+            let mut scratch = vec![0; bytes];
+            inflate(&mut scratch)?;
+            if p.shift != 0 {
+                // Read every reference from the previous canvas before changing any row.
+                for (y, row) in scratch.chunks_exact_mut(r.w * 3).enumerate() {
+                    if let Some(reference) = reference_row(y, r.h, p.shift) {
+                        for (pixel, base) in row.iter_mut().zip(self.row(r.y + reference, r.x, r.w))
+                        {
+                            *pixel ^= base;
+                        }
+                    }
+                }
+            }
+            for (row, src) in scratch.chunks_exact(r.w * 3).enumerate() {
+                let start = ((r.y + row) * self.w + r.x) * 3;
+                self.rgb[start..start + src.len()].copy_from_slice(src);
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_tiles(&mut self, p: &Patch, filter: TileFilter) -> Result<()> {
+        let mask = tile_mask_len(p.r);
+        ensure!(p.data.len() > mask, "missing tile data");
+        let tiles: Vec<_> = p.changed_tiles().unwrap().collect();
+        let bytes: usize = tiles.iter().map(|r| r.w * r.h * 3).sum();
+        ensure!(bytes > 0, "empty tile update");
+        let mut deltas = vec![0; bytes];
+        decode_zstd(&p.data[mask..], &mut deltas)?;
+        let mut offset = 0;
+        if filter == TileFilter::Spatial {
+            visit_subplanes(&tiles, self.w, |pixel, anchor| {
+                let mut gbr: [u8; 3] = deltas[offset..offset + 3].try_into().unwrap();
+                offset += 3;
+                if pixel != anchor {
+                    let base = green_differences(&self.rgb[anchor..]);
+                    for i in 0..3 {
+                        gbr[i] = gbr[i].wrapping_add(base[i]);
+                    }
+                }
+                let [red, green, blue] = gbr;
+                self.rgb[pixel..pixel + 3].copy_from_slice(&[
+                    red.wrapping_add(green),
+                    green,
+                    blue.wrapping_add(green),
+                ]);
+            });
+            return Ok(());
+        }
+        for tile in tiles {
+            for y in tile.y..tile.y + tile.h {
+                let start = (y * self.w + tile.x) * 3;
+                let row = &mut self.rgb[start..start + tile.w * 3];
+                for (out, &delta) in row.iter_mut().zip(&deltas[offset..]) {
+                    *out = out.wrapping_add(delta);
+                }
+                offset += row.len();
+            }
+        }
+        Ok(())
+    }
+
+    fn apply_copied_rows(&mut self, p: &Patch) -> Result<()> {
+        let r = p.r;
+        let mask_len = r.h.div_ceil(8);
+        ensure!(p.data.len() > mask_len, "missing scroll data");
+        let mut count = 0;
+        for y in 0..r.h {
+            if p.changed_scroll_row(y) {
+                count += 1;
+            } else {
+                ensure!(
+                    reference_row(y, r.h, p.shift).is_some(),
+                    "missing exposed row"
+                );
+            }
+        }
+        let stride = r.w * 3;
+        let mut literals = vec![0; count * stride];
+        decode_zstd(&p.data[mask_len..], &mut literals)?;
+        // Move rows in scroll order, preserving each source until its last use.
+        for i in 0..r.h {
+            let y = if p.shift > 0 { i } else { r.h - 1 - i };
+            if !p.changed_scroll_row(y) {
+                let reference = reference_row(y, r.h, p.shift).unwrap();
+                let from = ((r.y + reference) * self.w + r.x) * 3;
+                let to = ((r.y + y) * self.w + r.x) * 3;
+                self.rgb.copy_within(from..from + stride, to);
+            }
+        }
+        let mut rows = literals.chunks_exact(stride);
+        for y in 0..r.h {
+            if p.changed_scroll_row(y) {
+                let dest = ((r.y + y) * self.w + r.x) * 3;
+                self.rgb[dest..dest + stride].copy_from_slice(rows.next().unwrap());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn decode_zstd(data: &[u8], dest: &mut [u8]) -> Result<()> {
+    // The one-shot decoder uses dest as its window. Only a single frame with
+    // this exact content size is valid, including for sparse updates.
+    ensure!(
+        zstd::zstd_safe::get_frame_content_size(data).ok() == Some(Some(dest.len() as u64))
+            && zstd::zstd_safe::find_frame_compressed_size(data) == Ok(data.len()),
+        "invalid Zstandard frame"
+    );
+    ensure!(
+        zstd::bulk::decompress_to_buffer(data, dest)? == dest.len(),
+        "invalid Zstandard pixels"
+    );
+    Ok(())
+}
+
+fn tile_mask_len(r: Rect) -> usize {
+    (r.w.div_ceil(TILE_W) * r.h.div_ceil(TILE_H)).div_ceil(8)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TileFilter {
+    Temporal,
+    Spatial,
+}
+
+fn green_differences(rgb: &[u8]) -> [u8; 3] {
+    [
+        rgb[0].wrapping_sub(rgb[1]),
+        rgb[1],
+        rgb[2].wrapping_sub(rgb[1]),
+    ]
+}
+
+// Visit the top-left pixels of every 2×2 block first. The other three planes
+// can then reference these already decoded anchors, including at odd edges.
+fn visit_subplanes(tiles: &[Rect], width: usize, mut visit: impl FnMut(usize, usize)) {
+    for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+        for tile in tiles {
+            for y in (tile.y + dy..tile.y + tile.h).step_by(2) {
+                for x in (tile.x + dx..tile.x + tile.w).step_by(2) {
+                    let pixel = (y * width + x) * 3;
+                    visit(pixel, pixel - (dy * width + dx) * 3);
+                }
+            }
+        }
+    }
+}
+
+fn prefer_spatial(tiles: &[Rect], frame: &Frame, old: &Frame) -> bool {
+    let (mut temporal, mut spatial, mut changed, mut samples) = (0u64, 0u64, 0, 0);
+    for tile in tiles {
+        for y in (tile.y + 1..tile.y + tile.h).step_by(8) {
+            for x in (tile.x + 1..tile.x + tile.w).step_by(16) {
+                let i = (y * frame.w + x) * 3;
+                let anchor = i - (frame.w + 1) * 3;
+                let row = &frame.rgb[i..i + 3];
+                changed += usize::from(row != &old.rgb[i..i + 3]);
+                samples += 1;
+                for (c, &value) in row.iter().enumerate() {
+                    temporal += u64::from(value.abs_diff(old.rgb[i + c]));
+                    spatial += u64::from(value.abs_diff(frame.rgb[anchor + c]));
+                }
+            }
+        }
+    }
+    changed * 10 > samples && temporal * 2 > spatial * 3
+}
+
+fn tiles(r: Rect) -> impl Iterator<Item = Rect> {
+    (0..r.h).step_by(TILE_H).flat_map(move |y| {
+        (0..r.w).step_by(TILE_W).map(move |x| Rect {
+            x: r.x + x,
+            y: r.y + y,
+            w: TILE_W.min(r.w - x),
+            h: TILE_H.min(r.h - y),
+        })
+    })
+}
+
+fn temporally_correlated(frame: &Frame, previous: &Frame, r: Rect) -> bool {
+    let mut similar = 0;
+    let mut sampled = 0;
+    for y in (r.y..r.y + r.h).step_by((r.h / 12).max(1)) {
+        let row = frame.row(y, r.x, r.w);
+        let old = previous.row(y, r.x, r.w);
+        for x in (0..r.w).step_by((r.w / 23).max(1)) {
+            let i = x * 3;
+            similar += usize::from((0..3).all(|c| row[i + c].abs_diff(old[i + c]) <= 8));
+            sampled += 1;
+        }
+    }
+    similar * 2 > sampled
+}
+
+fn reference_row(row: usize, height: usize, shift: i16) -> Option<usize> {
+    let reference = row.checked_add_signed(isize::from(shift))?;
+    (reference < height).then_some(reference)
+}
+
+// Probe a few changed scanlines for a common vertical displacement. A poor match
+// affects compression only. The residual contains every pixel that disagrees.
+fn scroll_shift(frame: &Frame, previous: &Frame, r: Rect) -> i16 {
+    const RANGE: usize = 96;
+    if r.h < 32 || r.w * r.h < 65536 {
+        return 0;
+    }
+    let mut votes = [0u8; 2 * RANGE + 1];
+    let mut sampled = 0;
+    for n in 1..=9 {
+        let y = n * r.h / 10 + n % 3;
+        let row = frame.row(r.y + y, r.x, r.w);
+        if row == previous.row(r.y + y, r.x, r.w) {
+            continue;
+        }
+        sampled += 1;
+        for other in y.saturating_sub(RANGE)..=(y + RANGE).min(r.h - 1) {
+            if row == previous.row(r.y + other, r.x, r.w) {
+                votes[RANGE + other - y] += 1;
+            }
+        }
+    }
+    let best = (0..votes.len())
+        .max_by_key(|&i| (votes[i], std::cmp::Reverse(i.abs_diff(RANGE))))
+        .unwrap();
+    if votes[best] >= 3 && votes[best] * 2 > sampled {
+        best as i16 - RANGE as i16
+    } else {
+        0
+    }
+}
+
+// Large updates negotiate Zstandard. A scroll sends a row mask and replacement
+// rows. Same-position updates send a tile mask with temporal or spatial prediction.
+struct HdEncoder {
+    compressor: zstd::bulk::Compressor<'static>,
+    rows: Vec<u8>,
+}
+
+impl HdEncoder {
+    fn encode(
+        &mut self,
+        frame: &Frame,
+        area: Rect,
+        previous: Option<&Frame>,
+        patch: &mut Patch,
+    ) -> Result<()> {
+        patch.zstd = true;
+        self.rows.clear();
+        if let Some(old) = previous.filter(|_| patch.shift != 0) {
+            patch.data.resize(area.h.div_ceil(8), 0);
+            for y in 0..area.h {
+                let row = frame.row(area.y + y, area.x, area.w);
+                if reference_row(y, area.h, patch.shift)
+                    .is_some_and(|reference| row == old.row(area.y + reference, area.x, area.w))
+                {
+                    continue;
+                }
+                patch.data[y / 8] |= 1 << (y % 8);
+                self.rows.extend_from_slice(row);
+            }
+        } else if let Some(old) = previous.filter(|old| temporally_correlated(frame, old, area)) {
+            patch.data.resize(tile_mask_len(area), 0);
+            let mut changed = Vec::new();
+            for (i, tile) in tiles(area).enumerate() {
+                let lines = tile.y..tile.y + tile.h;
+                if lines
+                    .clone()
+                    .all(|y| frame.row(y, tile.x, tile.w) == old.row(y, tile.x, tile.w))
+                {
+                    continue;
+                }
+                patch.data[i / 8] |= 1 << (i % 8);
+                changed.push(tile);
+            }
+            if prefer_spatial(&changed, frame, old) {
+                patch.tiles = Some(TileFilter::Spatial);
+                visit_subplanes(&changed, frame.w, |pixel, anchor| {
+                    let mut gbr = green_differences(&frame.rgb[pixel..]);
+                    if pixel != anchor {
+                        let base = green_differences(&frame.rgb[anchor..]);
+                        for i in 0..3 {
+                            gbr[i] = gbr[i].wrapping_sub(base[i]);
+                        }
+                    }
+                    self.rows.extend_from_slice(&gbr);
+                });
+            } else {
+                patch.tiles = Some(TileFilter::Temporal);
+                for tile in changed {
+                    for y in tile.y..tile.y + tile.h {
+                        let row = frame.row(y, tile.x, tile.w);
+                        let base = old.row(y, tile.x, tile.w);
+                        self.rows
+                            .extend(row.iter().zip(base).map(|(&a, &b)| a.wrapping_sub(b)));
+                    }
+                }
+            }
+        } else if area.w == frame.w {
+            let start = area.y * frame.w * 3;
+            patch.data = self
+                .compressor
+                .compress(&frame.rgb[start..start + area.w * area.h * 3])?;
+            return Ok(());
+        } else {
+            for y in area.y..area.y + area.h {
+                self.rows.extend_from_slice(frame.row(y, area.x, area.w));
+            }
+        }
+        let compressed = self.compressor.compress(&self.rows)?;
+        if patch.data.is_empty() {
+            patch.data = compressed;
+        } else {
+            patch.data.extend_from_slice(&compressed);
+        }
+        Ok(())
+    }
+}
+
+pub struct Encoder {
+    zlib: ZlibEncoder<Vec<u8>>,
+    hd: Option<HdEncoder>,
+}
+impl Encoder {
+    pub fn new() -> Self {
+        Self {
+            zlib: ZlibEncoder::new(Vec::new(), Compression::fast()),
+            hd: None,
+        }
+    }
+
+    pub fn with_zstd() -> Result<Self> {
+        Ok(Self {
+            hd: Some(HdEncoder {
+                compressor: zstd::bulk::Compressor::new(1)?,
+                rows: Vec::new(),
+            }),
+            ..Self::new()
+        })
+    }
+
+    pub fn update(
+        &mut self,
+        frame: &Frame,
+        previous: &Frame,
+        view: Rect,
+        allow_scroll: bool,
+    ) -> Result<Option<Patch>> {
+        ensure!(
+            view.inside(frame.w, frame.h),
+            "pane lies outside the captured window"
+        );
+        let Some(area) = frame.changed(previous, view) else {
+            return Ok(None);
+        };
+        let previous = (frame.rect() == previous.rect()).then_some(previous);
+        let shift = previous
+            .filter(|_| allow_scroll)
+            .map_or(0, |old| scroll_shift(frame, old, area));
+        self.patch(frame, view, area, previous, shift).map(Some)
+    }
+
+    fn patch(
+        &mut self,
+        frame: &Frame,
+        view: Rect,
+        area: Rect,
+        previous: Option<&Frame>,
+        shift: i16,
+    ) -> Result<Patch> {
+        let mut patch = Patch {
+            w: view.w,
+            h: view.h,
+            r: Rect {
+                x: area.x - view.x,
+                y: area.y - view.y,
+                ..area
+            },
+            shift,
+            zstd: false,
+            tiles: None,
+            data: Vec::new(),
+        };
+        if let Some(hd) = &mut self.hd
+            && area.w * area.h * 3 >= 32768
+        {
+            hd.encode(frame, area, previous, &mut patch)?;
+            return Ok(patch);
+        }
+        if let Some(previous) = previous.filter(|_| shift != 0) {
+            let mut delta = vec![0; area.w * 3];
+            for y in 0..area.h {
+                let row = frame.row(area.y + y, area.x, area.w);
+                if let Some(reference) = reference_row(y, area.h, shift) {
+                    let base = previous.row(area.y + reference, area.x, area.w);
+                    for ((out, &a), &b) in delta.iter_mut().zip(row).zip(base) {
+                        *out = a ^ b;
+                    }
+                    self.zlib.write_all(&delta)?;
+                } else {
+                    self.zlib.write_all(row)?;
+                }
+            }
+        } else if area.w == frame.w {
+            let start = area.y * frame.w * 3;
+            self.zlib
+                .write_all(&frame.rgb[start..start + area.w * area.h * 3])?;
+        } else {
+            for y in area.y..area.y + area.h {
+                self.zlib.write_all(frame.row(y, area.x, area.w))?;
+            }
+        }
+        patch.data = self.zlib.reset(Vec::new())?;
+        // Some deflate implementations expand noisy HD frames beyond the legacy
+        // receiver's size limit. Stored deflate blocks have bounded overhead.
+        if patch.data.len() > area.w * area.h * 3 + 65536 {
+            let mut stored = ZlibEncoder::new(Vec::new(), Compression::none());
+            for y in area.y..area.y + area.h {
+                stored.write_all(frame.row(y, area.x, area.w))?;
+            }
+            patch.data = stored.finish()?;
+            patch.shift = 0;
+        }
+        Ok(patch)
+    }
+}
+#[derive(Debug)]
+pub struct Patch {
+    pub w: usize,
+    pub h: usize,
+    pub r: Rect,
+    pub shift: i16,
+    pub zstd: bool,
+    tiles: Option<TileFilter>,
+    pub data: Vec<u8>,
+}
+impl Patch {
+    pub fn changed_tiles(&self) -> Option<impl Iterator<Item = Rect> + '_> {
+        self.tiles.map(|_| {
+            tiles(self.r)
+                .enumerate()
+                .filter_map(move |(i, r)| (self.data[i / 8] & (1 << (i % 8)) != 0).then_some(r))
+        })
+    }
+
+    pub fn changed_scroll_row(&self, row: usize) -> bool {
+        self.data[row / 8] & (1 << (row % 8)) != 0
+    }
+
+    pub async fn send(&self, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
+        let mut head = [0; 16];
+        let mut flags = if self.shift == 0 { 0 } else { SCROLL_FLAG };
+        if self.zstd {
+            flags |= ZSTD_FLAG;
+        }
+        if self.tiles.is_some() {
+            flags |= TILE_FLAG;
+        }
+        if self.tiles == Some(TileFilter::Spatial) {
+            flags |= SPATIAL_FLAG;
+        }
+        head[..4].copy_from_slice(&(self.data.len() as u32 | flags).to_be_bytes());
+        for (pair, v) in head[4..]
+            .chunks_exact_mut(2)
+            .zip([self.w, self.h, self.r.x, self.r.y, self.r.w, self.r.h])
+        {
+            pair.copy_from_slice(&(v as u16).to_be_bytes())
+        }
+        out.write_all(&head).await?;
+        if self.shift != 0 {
+            out.write_i16(self.shift).await?;
+        }
+        out.write_all(&self.data).await?;
+        out.flush().await?;
+        Ok(())
+    }
+    pub async fn read(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<Self>> {
+        let header = input.read_u32().await?;
+        if header == 0 {
+            return Ok(None);
+        }
+        let zstd = header & ZSTD_FLAG != 0;
+        let tiles = header & TILE_FLAG != 0;
+        let spatial = header & SPATIAL_FLAG != 0;
+        ensure!(!spatial || tiles, "invalid spatial filter");
+        ensure!(
+            !tiles || zstd && header & SCROLL_FLAG == 0,
+            "invalid tile flags"
+        );
+        let n = (header & !(SCROLL_FLAG | ZSTD_FLAG | TILE_FLAG | SPATIAL_FLAG)) as usize;
+        ensure!(n > 0 && n <= MAX * MAX * 4, "invalid frame size");
+        let mut head = [0; 12];
+        input.read_exact(&mut head).await?;
+        let [w, h, x, y, rw, rh] =
+            std::array::from_fn(|i| u16::from_be_bytes([head[2 * i], head[2 * i + 1]]) as usize);
+        let r = Rect { x, y, w: rw, h: rh };
+        ensure!(
+            w <= MAX && h <= MAX && r.inside(w, h),
+            "invalid frame geometry"
+        );
+        let bytes = rw * rh * 3;
+        let bound = if zstd {
+            zstd::zstd_safe::compress_bound(bytes) + tile_mask_len(r).max(rh.div_ceil(8))
+        } else {
+            // Older senders can use nine-bit fixed Huffman literals for noisy RGB.
+            bytes + bytes.div_ceil(8) + 65536
+        };
+        ensure!(n <= bound, "frame exceeds compressed size limit");
+        let shift = if header & SCROLL_FLAG != 0 {
+            let shift = input.read_i16().await?;
+            ensure!(
+                shift != 0 && usize::from(shift.unsigned_abs()) < rh,
+                "invalid scroll displacement"
+            );
+            shift
+        } else {
+            0
+        };
+        let mut data = vec![0; n];
+        input.read_exact(&mut data).await?;
+        Ok(Some(Self {
+            w,
+            h,
+            r,
+            shift,
+            zstd,
+            tiles: tiles.then_some(if spatial {
+                TileFilter::Spatial
+            } else {
+                TileFilter::Temporal
+            }),
+            data,
+        }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn noise(w: usize, h: usize) -> Frame {
+        let mut seed = 17u32;
+        let rgb = (0..w * h * 3)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed >> 24) as u8
+            })
+            .collect();
+        Frame { w, h, rgb }
+    }
+    async fn round_trip(p: &Patch) -> Result<Patch> {
+        let mut wire = Vec::new();
+        p.send(&mut wire).await?;
+        Ok(Patch::read(&mut wire.as_slice()).await?.unwrap())
+    }
+
+    #[tokio::test]
+    async fn hd_tiles_and_scroll_rows_round_trip_inside_a_pane() -> Result<()> {
+        let original = noise(517, 263);
+        let pane: Rect = "11,13,501,243".parse()?;
+        let mut enc = Encoder::with_zstd()?;
+        let mut restored = Frame::default();
+        let first = enc.update(&original, &restored, pane, true)?.unwrap();
+        assert!(first.zstd && first.tiles.is_none() && first.shift == 0);
+        restored.apply(&round_trip(&first).await?)?;
+        assert_eq!(restored.rgb, original.crop(pane)?.rgb);
+
+        for shift in [-9_i16, 17] {
+            let mut next = original.clone();
+            let rotate = isize::from(shift).rem_euclid(next.h as isize) as usize * next.w * 3;
+            next.rgb.rotate_left(rotate);
+            next.rgb[(111 * next.w + 18) * 3] ^= 91;
+            let scroll = round_trip(&enc.update(&next, &original, pane, true)?.unwrap()).await?;
+            assert_eq!(scroll.shift, shift);
+            assert!(scroll.zstd && scroll.tiles.is_none());
+            let mut canvas = restored.clone();
+            canvas.apply(&scroll)?;
+            assert_eq!(canvas.rgb, next.crop(pane)?.rgb);
+            let edge = if shift > 0 { scroll.r.h - 1 } else { 0 };
+            let mut bad = scroll;
+            bad.data[edge / 8] &= !(1 << (edge % 8));
+            assert!(restored.apply(&bad).is_err());
+        }
+
+        let mut next = original.clone();
+        for (x, y) in [(11, 13), (511, 255), (261, 141)] {
+            next.rgb[(y * next.w + x) * 3 + 1] ^= 71;
+        }
+        let mut tiles = round_trip(&enc.update(&next, &original, pane, true)?.unwrap()).await?;
+        assert!(tiles.zstd && tiles.tiles == Some(TileFilter::Temporal) && tiles.shift == 0);
+        assert_eq!(tiles.changed_tiles().unwrap().count(), 3);
+        assert!(Frame::default().apply(&tiles).is_err());
+        restored.apply(&tiles)?;
+        assert_eq!(restored.rgb, next.crop(pane)?.rgb);
+        tiles.data.push(0);
+        assert!(restored.apply(&tiles).is_err());
+        tiles.data.truncate(1);
+        assert!(restored.apply(&tiles).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn spatial_tiles_restore_odd_edges_and_color_wraparound() -> Result<()> {
+        let pane: Rect = "5,7,315,195".parse()?;
+        let original = Frame {
+            w: 341,
+            h: 217,
+            rgb: vec![17; 341 * 217 * 3],
+        };
+        let mut next = original.clone();
+        for y in 0..pane.h {
+            for x in 0..pane.w {
+                if (x / 2 + y / 2) % 3 == 0 {
+                    let start = ((pane.y + y) * next.w + pane.x + x) * 3;
+                    let color = [
+                        (x / 2 + 200) as u8,
+                        (y / 2 + 182) as u8,
+                        (x / 2 + y / 2) as u8,
+                    ];
+                    next.rgb[start..start + 3].copy_from_slice(&color);
+                }
+            }
+        }
+        let mut enc = Encoder::with_zstd()?;
+        let p = round_trip(&enc.update(&next, &original, pane, true)?.unwrap()).await?;
+        assert_eq!(p.tiles, Some(TileFilter::Spatial));
+        let mut canvas = original.crop(pane)?;
+        canvas.apply(&p)?;
+        assert_eq!(canvas.rgb, next.crop(pane)?.rgb);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn noisy_hd_frames_fit_the_legacy_and_current_wire_limits() -> Result<()> {
+        let f = noise(1280, 720);
+        for mut encoder in [Encoder::new(), Encoder::with_zstd()?] {
+            let p = encoder
+                .update(&f, &Frame::default(), f.rect(), true)?
+                .unwrap();
+            assert!(p.data.len() <= f.rgb.len() + 65536);
+            let mut decoded = Frame::default();
+            decoded.apply(&round_trip(&p).await?)?;
+            assert_eq!(decoded.rgb, f.rgb);
+        }
+        Ok(())
+    }
+}
