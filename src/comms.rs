@@ -1,3 +1,4 @@
+use crate::stream::{TIMEOUT, read_bytes, write_bytes};
 use anyhow::{Result, bail, ensure};
 use std::time::{Duration, Instant};
 use tokio::{
@@ -33,30 +34,33 @@ fn valid_chat(text: &str) -> bool {
     !text.trim().is_empty() && text.len() <= MAX_CHAT_BYTES && text.chars().all(chat_char)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Default)]
+struct Microphone {
+    on: bool,
+    generation: u64,
+}
+
 pub struct Outgoing {
     chat: mpsc::Sender<String>,
-    voice: mpsc::Sender<(Instant, Vec<u8>)>,
-    mic: watch::Sender<bool>,
+    voice: mpsc::Sender<(u64, Instant, Vec<u8>)>,
+    mic: watch::Sender<Microphone>,
 }
 
 impl Outgoing {
     pub fn try_send(&self, message: Message) -> Result<()> {
         match message {
-            Message::Mic(on) => self
-                .mic
-                .send(on)
-                .map_err(|_| anyhow::anyhow!("session closed")),
+            Message::Mic(on) => {
+                ensure!(!self.mic.is_closed(), "session closed");
+                // A second "on" can represent a mute/unmute coalesced by the peer.
+                self.mic.send_modify(|mic| {
+                    mic.on = on;
+                    mic.generation = mic.generation.wrapping_add(1);
+                });
+                Ok(())
+            }
             Message::Voice(samples) => {
                 ensure!(samples.len() == VOICE_BYTES, "invalid voice block");
-                if !*self.mic.borrow() {
-                    return Ok(());
-                }
-                // Dropping late audio keeps the control queue available to chat and mute.
-                match self.voice.try_send((Instant::now(), samples)) {
-                    Err(mpsc::error::TrySendError::Closed(_)) => bail!("session closed"),
-                    _ => Ok(()),
-                }
+                self.queue_audio(|| samples)
             }
             Message::Chat(text) => {
                 ensure!(valid_chat(&text), "invalid chat message");
@@ -67,12 +71,24 @@ impl Outgoing {
             }
         }
     }
+
+    fn queue_audio(&self, block: impl FnOnce() -> Vec<u8>) -> Result<()> {
+        let mic = *self.mic.borrow();
+        if mic.on {
+            match self.voice.try_reserve() {
+                Ok(slot) => slot.send((mic.generation, Instant::now(), block())),
+                Err(mpsc::error::TrySendError::Closed(_)) => bail!("session closed"),
+                Err(mpsc::error::TrySendError::Full(_)) => {}
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct Incoming {
     chat: mpsc::Receiver<String>,
-    voice: mpsc::Receiver<(Instant, Vec<u8>)>,
-    mic: watch::Receiver<bool>,
+    voice: mpsc::Receiver<(u64, Instant, Vec<u8>)>,
+    mic: watch::Receiver<Microphone>,
 }
 
 impl Incoming {
@@ -82,16 +98,12 @@ impl Incoming {
                 biased;
                 change = self.mic.changed() => {
                     change.ok()?;
-                    let on = *self.mic.borrow_and_update();
-                    if !on {
-                        while self.voice.try_recv().is_ok() {}
-                    }
-                    return Some(Message::Mic(on));
+                    return Some(Message::Mic(self.mic.borrow_and_update().on));
                 }
                 text = self.chat.recv() => return text.map(Message::Chat),
                 packet = self.voice.recv() => {
-                    let (queued, samples) = packet?;
-                    if queued.elapsed() < MAX_AUDIO_AGE {
+                    let (generation, queued, samples) = packet?;
+                    if generation == self.mic.borrow().generation && queued.elapsed() < MAX_AUDIO_AGE {
                         return Some(Message::Voice(samples));
                     }
                 }
@@ -115,7 +127,7 @@ pub struct Wire {
 fn queue() -> (Outgoing, Incoming) {
     let (chat, messages) = mpsc::channel(32);
     let (voice, samples) = mpsc::channel(4);
-    let (mic, state) = watch::channel(false);
+    let (mic, state) = watch::channel(Microphone::default());
     (
         Outgoing { chat, voice, mic },
         Incoming {
@@ -172,43 +184,35 @@ async fn multiplex(
         let mut payload = vec![0; PACKET - HEADER];
         loop {
             let mut header = [0; HEADER];
-            let (kind, n) = timeout(crate::stream::TIMEOUT, async {
-                tls_read.read_exact(&mut header).await?;
-                let [kind, high, low] = header;
-                let n = usize::from(u16::from_be_bytes([high, low]));
-                ensure!(
-                    match kind {
-                        SCREEN => (1..=payload.len()).contains(&n),
-                        CHAT => (1..=MAX_CHAT_BYTES).contains(&n),
-                        VOICE => n == VOICE_BYTES,
-                        MIC => n == 1,
-                        _ => false,
-                    },
-                    "invalid session record"
-                );
-                tls_read.read_exact(&mut payload[..n]).await?;
-                Ok::<_, anyhow::Error>((kind, n))
-            })
-            .await??;
+            read_bytes(&mut tls_read, &mut header).await?;
+            let [kind, high, low] = header;
+            let n = usize::from(u16::from_be_bytes([high, low]));
+            ensure!(
+                match kind {
+                    SCREEN => (1..=payload.len()).contains(&n),
+                    CHAT => (1..=MAX_CHAT_BYTES).contains(&n),
+                    VOICE => n == VOICE_BYTES,
+                    MIC => n == 1,
+                    _ => false,
+                },
+                "invalid session record"
+            );
+            read_bytes(&mut tls_read, &mut payload[..n]).await?;
             match kind {
-                SCREEN => video_write.write_all(&payload[..n]).await?,
+                SCREEN => write_bytes(&mut video_write, &payload[..n]).await?,
                 VOICE => {
-                    if *wire.incoming.mic.borrow() {
-                        let _ = wire
-                            .incoming
-                            .try_send(Message::Voice(payload[..n].to_vec()));
-                    }
+                    let _ = wire.incoming.queue_audio(|| payload[..n].to_vec());
                 }
                 CHAT => {
                     let text = std::str::from_utf8(&payload[..n])?;
                     ensure!(valid_chat(text), "invalid chat message");
                     // A full inbox applies backpressure if a peer floods chat.
                     let send = wire.incoming.chat.send(text.to_owned());
-                    let _ = timeout(crate::stream::TIMEOUT, send).await?;
+                    let _ = timeout(TIMEOUT, send).await?;
                 }
                 MIC => {
                     ensure!(payload[0] <= 1, "invalid microphone status");
-                    let _ = wire.incoming.mic.send(payload[0] == 1);
+                    let _ = wire.incoming.try_send(Message::Mic(payload[0] == 1));
                 }
                 _ => unreachable!(),
             }
@@ -235,11 +239,8 @@ async fn multiplex(
             };
             record[0] = kind;
             record[1..HEADER].copy_from_slice(&(n as u16).to_be_bytes());
-            timeout(crate::stream::TIMEOUT, async {
-                tls_write.write_all(&record[..HEADER + n]).await?;
-                tls_write.flush().await
-            })
-            .await??;
+            write_bytes(&mut tls_write, &record[..HEADER + n]).await?;
+            timeout(TIMEOUT, tls_write.flush()).await??;
         }
     };
     tokio::select! {
@@ -251,6 +252,29 @@ async fn multiplex(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_mute_cycle_discards_old_audio_even_when_updates_coalesce() -> Result<()> {
+        let (out, mut input) = queue();
+        out.try_send(Message::Mic(true))?;
+        assert_eq!(input.recv().await, Some(Message::Mic(true)));
+        out.try_send(Message::Voice(vec![1; VOICE_BYTES]))?;
+        out.try_send(Message::Mic(false))?;
+        out.try_send(Message::Mic(true))?;
+        out.try_send(Message::Voice(vec![2; VOICE_BYTES]))?;
+        assert_eq!(input.recv().await, Some(Message::Mic(true)));
+        assert!(
+            matches!(input.recv().await, Some(Message::Voice(data)) if data == [2; VOICE_BYTES])
+        );
+        out.try_send(Message::Voice(vec![3; VOICE_BYTES]))?;
+        out.try_send(Message::Mic(true))?;
+        out.try_send(Message::Voice(vec![4; VOICE_BYTES]))?;
+        assert_eq!(input.recv().await, Some(Message::Mic(true)));
+        assert!(
+            matches!(input.recv().await, Some(Message::Voice(data)) if data == [4; VOICE_BYTES])
+        );
+        Ok(())
+    }
 
     #[tokio::test]
     async fn chat_and_mute_survive_a_full_voice_queue() -> Result<()> {

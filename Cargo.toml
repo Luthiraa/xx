@@ -40,3 +40,6 @@ windows = { version = "0.61", features = ["Win32_Graphics_Direct3D11", "Win32_Gr
 
 [build-dependencies]
 cc = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }

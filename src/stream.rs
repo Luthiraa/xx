@@ -13,6 +13,47 @@ use tokio::{
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(12);
 pub type Frames = watch::Receiver<Option<Arc<Frame>>>;
 
+async fn timed_io<T>(io: impl Future<Output = std::io::Result<T>>) -> std::io::Result<T> {
+    use std::{future::poll_fn, pin::pin, task::Poll};
+    let mut io = pin!(io);
+    // Buffered TLS and local pipes usually complete immediately. Only start a
+    // timer if this transfer actually needs to wait for more data or space.
+    match poll_fn(|cx| Poll::Ready(io.as_mut().poll(cx))).await {
+        Poll::Ready(result) => result,
+        Poll::Pending => timeout(TIMEOUT, io).await?,
+    }
+}
+
+// A frame can take minutes on a slow uplink. Restart the stall deadline after
+// each successful transfer, while keeping the frame and record size limits.
+pub(crate) async fn read_bytes(
+    input: &mut (impl AsyncRead + Unpin),
+    mut bytes: &mut [u8],
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let n = timed_io(input.read(bytes)).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[n..];
+    }
+    Ok(())
+}
+
+pub(crate) async fn write_bytes(
+    out: &mut (impl AsyncWrite + Unpin),
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
+    while !bytes.is_empty() {
+        let n = timed_io(out.write(bytes)).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        bytes = &bytes[n..];
+    }
+    Ok(())
+}
+
 struct SentFrame {
     started: Instant,
     was_idle: bool,
@@ -166,7 +207,7 @@ async fn send_pixels(
     let (mut input, mut out) = tokio::io::split(io);
     let mut previous = Arc::new(Frame::default());
     let mut flight = FrameWindow::new(fps);
-    let (mut last_peer, mut last_tick) = (Instant::now(), Instant::now());
+    let (mut last_activity, mut last_tick) = (Instant::now(), Instant::now());
     let mut stats = Stats::default();
     let mut tick = time::interval_at(
         Instant::now() + Duration::from_secs(1),
@@ -177,14 +218,14 @@ async fn send_pixels(
     loop {
         tokio::select! {
             result = input.read_u8() => {
-                last_peer = Instant::now();
+                last_activity = Instant::now();
                 match result? {
                     0 => {},
-                    1 => flight.acknowledge(last_peer)?,
+                    1 => flight.acknowledge(last_activity)?,
                     _ => anyhow::bail!("invalid viewer acknowledgement"),
                 }
             }
-            _ = time::sleep_until(last_peer + TIMEOUT) => anyhow::bail!("viewer timed out"),
+            _ = time::sleep_until(last_activity + TIMEOUT) => anyhow::bail!("viewer timed out"),
             result = frames.changed(), if flight.pending.len() < flight.limit => {
                 result.context("capture source closed")?;
                 let Some(frame) = frames.borrow_and_update().clone() else { continue };
@@ -194,7 +235,8 @@ async fn send_pixels(
                 } else { frame.rect() };
                 if let Some(patch) = encoder.update(&frame, &previous, view, scroll)? {
                     let sent = Instant::now();
-                    timeout(TIMEOUT, patch.send(&mut out)).await??;
+                    patch.send(&mut out).await?;
+                    last_activity = Instant::now();
                     stats.add(&patch);
                     flight.note_sent(sent, patch.data.len());
                     previous = frame;
@@ -252,7 +294,7 @@ async fn view_pixels(
     let mut reader = tokio::task::JoinSet::new();
     reader.spawn(async move {
         while let Ok(slot) = updates.reserve().await {
-            let patch = timeout(TIMEOUT, Patch::read(&mut input)).await??;
+            let patch = Patch::read(&mut input).await?;
             if let Some(p) = &patch {
                 ensure!(
                     (!p.zstd || hd) && (p.shift == 0 || scroll),
@@ -266,13 +308,24 @@ async fn view_pixels(
     let mut canvas = Frame::default();
     let mut stats = Stats::default();
     let mut last = Instant::now();
+    let mut last_feedback = last;
     let mut redraw_open = true;
     loop {
-        let p = tokio::select! {
-            update = ready.recv() => match update {
-                Some(patch) => patch,
-                None => break,
-            },
+        let ack = tokio::select! {
+            update = ready.recv() => {
+                let Some(patch) = update else { break };
+                if let Some(p) = &patch {
+                    canvas.apply(p)?;
+                    stats.add(p);
+                }
+                let status = (last.elapsed() >= Duration::from_secs(1)).then(|| {
+                    let label = stats.label(last.elapsed().as_secs_f64());
+                    last = Instant::now();
+                    label
+                });
+                draw(&canvas, patch.as_ref(), status)?;
+                u8::from(patch.is_some())
+            }
             result = redraw.changed(), if redraw_open => {
                 redraw_open = result.is_ok();
                 if redraw_open && canvas.w > 0 {
@@ -280,22 +333,15 @@ async fn view_pixels(
                 }
                 continue;
             }
+            // A sender may still be transferring the first large update.
+            _ = time::sleep_until(last_feedback + TIMEOUT / 3) => 0,
         };
-        if let Some(p) = &p {
-            canvas.apply(p)?;
-            stats.add(p)
-        }
-        let status = (last.elapsed() >= Duration::from_secs(1)).then(|| {
-            let s = stats.label(last.elapsed().as_secs_f64());
-            last = Instant::now();
-            s
-        });
-        draw(&canvas, p.as_ref(), status)?;
         timeout(TIMEOUT, async {
-            acknowledgements.write_u8(u8::from(p.is_some())).await?;
+            acknowledgements.write_u8(ack).await?;
             acknowledgements.flush().await
         })
         .await??;
+        last_feedback = Instant::now();
     }
     reader.join_next().await.context("viewer reader exited")??
 }
@@ -303,6 +349,77 @@ async fn view_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn missing_frame_bytes_time_out_even_while_sending_keepalives() -> Result<()> {
+        let (viewer, mut stalled_sender) = tokio::io::duplex(128);
+        stalled_sender.write_u32(100).await?; // The rest of the frame header never arrives.
+        let (_redraw, changes) = watch::channel(());
+        let start = Instant::now();
+        let err = view_pixels(viewer, true, true, changes, |_, _, _| Ok(()))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert!((TIMEOUT..TIMEOUT + Duration::from_secs(1)).contains(&start.elapsed()));
+        Ok(())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_frame_can_take_longer_than_the_idle_timeout() -> Result<()> {
+        let mut state = 1u32;
+        let frame = Arc::new(Frame {
+            w: 160,
+            h: 160,
+            rgb: (0..160 * 160 * 3)
+                .map(|_| {
+                    state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                    (state >> 24) as u8
+                })
+                .collect(),
+        });
+        let (_capture, frames) = watch::channel(Some(frame.clone()));
+        let (sender, near) = tokio::io::duplex(4096);
+        let (far, viewer) = tokio::io::duplex(4096);
+        let (mut from_sender, mut to_sender) = tokio::io::split(near);
+        let (mut from_viewer, mut to_viewer) = tokio::io::split(far);
+        // Deliver 4 KiB/sec with a responsive return path, as on a slow uplink.
+        let forward = async {
+            let mut buf = [0; 4096];
+            loop {
+                let n = from_sender.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                time::sleep(Duration::from_secs(1)).await;
+                to_viewer.write_all(&buf[..n]).await?;
+            }
+            std::io::Result::Ok(())
+        };
+        let (host_ui, host_wire) = comms::channels();
+        let (viewer_ui, viewer_wire) = comms::channels();
+        let (painted, mut frames_drawn) = tokio::sync::mpsc::channel(1);
+        let start = Instant::now();
+        tokio::select! {
+            result = forward => anyhow::bail!("screen link ended: {result:?}"),
+            result = tokio::io::copy(&mut from_viewer, &mut to_sender) => anyhow::bail!("return link ended: {result:?}"),
+            result = comms::session(sender, host_wire, |io| send_pixels(io, frames, None, 120, true, true, |_| Ok(()))) => anyhow::bail!("sender ended: {result:?}"),
+            result = comms::session(viewer, viewer_wire, |io| view_pixels(io, true, true, viewer_ui.redraw.subscribe(), |received, patch, _| {
+                if patch.is_some() {
+                    ensure!(received.rgb == frame.rgb, "corrupt frame");
+                    painted.try_send(())?;
+                }
+                Ok(())
+            })) => anyhow::bail!("viewer ended: {result:?}"),
+            Some(()) = frames_drawn.recv() => {}
+            _ = time::sleep(Duration::from_secs(90)) => anyhow::bail!("frame stalled"),
+        }
+        drop(host_ui);
+        assert!(start.elapsed() > TIMEOUT);
+        Ok(())
+    }
 
     #[test]
     fn queued_acknowledgements_cause_one_backoff() -> Result<()> {

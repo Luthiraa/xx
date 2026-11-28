@@ -1,7 +1,7 @@
 use anyhow::{Result, bail, ensure};
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use std::io::Write;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
 pub const MAX: usize = 2560;
 const SCROLL_FLAG: u32 = 1 << 31;
@@ -19,6 +19,17 @@ pub struct Rect {
     pub h: usize,
 }
 impl Rect {
+    pub fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self {
+            x,
+            y,
+            w: (self.x + self.w).max(other.x + other.w) - x,
+            h: (self.y + self.h).max(other.y + other.h) - y,
+        }
+    }
+
     pub fn inside(self, w: usize, h: usize) -> bool {
         self.w > 0
             && self.h > 0
@@ -80,32 +91,58 @@ impl Frame {
         if (self.w, self.h) != (prev.w, prev.h) {
             return Some(view);
         }
-        let (mut left, mut top, mut right, mut bottom) = (view.w, view.y + view.h, 0, 0);
-        for y in view.y..view.y + view.h {
-            let (a, b) = (self.row(y, view.x, view.w), prev.row(y, view.x, view.w));
-            if a == b {
-                continue;
+        let same_rows = |y, count| {
+            let start = (y * self.w + view.x) * 3;
+            let bytes = start..start + count * view.w * 3;
+            self.rgb[bytes.clone()] == prev.rgb[bytes]
+        };
+        let (mut top, mut bottom) = (view.y, view.y + view.h);
+        if view.w == self.w {
+            // Whole-width rows are contiguous even when the view is vertically cropped.
+            const ROWS: usize = 16;
+            while bottom - top >= ROWS && same_rows(top, ROWS) {
+                top += ROWS;
             }
-            top = top.min(y);
-            bottom = y + 1;
-            for x in (0..left).step_by(16) {
-                let range = x * 3..(x + 16).min(view.w) * 3;
-                if a[range.clone()] != b[range] {
-                    left = x;
-                    break;
-                }
-            }
-            let mut x = view.w;
-            while x > right {
-                let start = x.saturating_sub(16);
-                if a[start * 3..x * 3] != b[start * 3..x * 3] {
-                    right = x;
-                    break;
-                }
-                x = start;
+            while bottom - top >= ROWS && same_rows(bottom - ROWS, ROWS) {
+                bottom -= ROWS;
             }
         }
-        (bottom > 0).then(|| Rect {
+        while top < bottom && same_rows(top, 1) {
+            top += 1;
+        }
+        if top == bottom {
+            return None;
+        }
+        while bottom > top + 1 && same_rows(bottom - 1, 1) {
+            bottom -= 1;
+        }
+        // Once changes reach both edges, the remaining interior rows cannot enlarge the box.
+        const PIXELS: usize = 16;
+        let (mut left, mut right) = (view.w, 0);
+        for y in top..bottom {
+            let a = self.row(y, view.x, view.w);
+            let b = prev.row(y, view.x, view.w);
+            if a[..left * 3] != b[..left * 3] {
+                left = a
+                    .chunks(3 * PIXELS)
+                    .zip(b.chunks(3 * PIXELS))
+                    .position(|(a, b)| a != b)
+                    .unwrap()
+                    * PIXELS;
+            }
+            if a[right * 3..] != b[right * 3..] {
+                let found = a
+                    .rchunks(3 * PIXELS)
+                    .zip(b.rchunks(3 * PIXELS))
+                    .position(|(a, b)| a != b)
+                    .unwrap();
+                right = view.w - found * PIXELS;
+            }
+            if left == 0 && right == view.w {
+                break;
+            }
+        }
+        Some(Rect {
             x: view.x + left,
             y: top,
             w: right - left,
@@ -239,13 +276,23 @@ impl Frame {
         let mut literals = vec![0; count * stride];
         decode_zstd(&p.data[mask_len..], &mut literals)?;
         // Move rows in scroll order, preserving each source until its last use.
-        for i in 0..r.h {
-            let y = if p.shift > 0 { i } else { r.h - 1 - i };
-            if !p.changed_scroll_row(y) {
-                let reference = reference_row(y, r.h, p.shift).unwrap();
-                let from = ((r.y + reference) * self.w + r.x) * 3;
-                let to = ((r.y + y) * self.w + r.x) * 3;
-                self.rgb.copy_within(from..from + stride, to);
+        let distance = usize::from(p.shift.unsigned_abs());
+        if r.w == self.w {
+            let source = r.y + if p.shift > 0 { distance } else { 0 };
+            let dest = r.y + if p.shift < 0 { distance } else { 0 };
+            self.rgb.copy_within(
+                source * stride..(source + r.h - distance) * stride,
+                dest * stride,
+            );
+        } else {
+            for i in 0..r.h {
+                let y = if p.shift > 0 { i } else { r.h - 1 - i };
+                if !p.changed_scroll_row(y) {
+                    let reference = reference_row(y, r.h, p.shift).unwrap();
+                    let from = ((r.y + reference) * self.w + r.x) * 3;
+                    let to = ((r.y + y) * self.w + r.x) * 3;
+                    self.rgb.copy_within(from..from + stride, to);
+                }
             }
         }
         let mut rows = literals.chunks_exact(stride);
@@ -361,33 +408,48 @@ fn reference_row(row: usize, height: usize, shift: i16) -> Option<usize> {
 // Probe a few changed scanlines for a common vertical displacement. A poor match
 // affects compression only. The residual contains every pixel that disagrees.
 fn scroll_shift(frame: &Frame, previous: &Frame, r: Rect) -> i16 {
-    const RANGE: usize = 96;
     if r.h < 32 || r.w * r.h < 65536 {
         return 0;
     }
-    let mut votes = [0u8; 2 * RANGE + 1];
-    let mut sampled = 0;
-    for n in 1..=9 {
+    // Search from the middle out so an exposed band at either end cannot dominate.
+    let mut probes = [(0, &[][..]); 9];
+    let mut count = 0;
+    for n in [5, 3, 7, 1, 9, 2, 8, 4, 6] {
         let y = n * r.h / 10 + n % 3;
-        let row = frame.row(r.y + y, r.x, r.w);
-        if row == previous.row(r.y + y, r.x, r.w) {
-            continue;
+        let line = frame.row(r.y + y, r.x, r.w);
+        if line != previous.row(r.y + y, r.x, r.w) {
+            probes[count] = (y, line);
+            count += 1;
         }
-        sampled += 1;
-        for other in y.saturating_sub(RANGE)..=(y + RANGE).min(r.h - 1) {
-            if row == previous.row(r.y + other, r.x, r.w) {
-                votes[RANGE + other - y] += 1;
+    }
+    let probes = &probes[..count];
+    if count < 3 {
+        return 0;
+    }
+    for &(y, line) in probes.iter().take(3) {
+        // Bound the work for repeated blank lines. Every proposed shift still
+        // has to match three quarters of the overlapping sample rows.
+        let candidates = (1..=r.h as i16 / 2)
+            .flat_map(|distance| [distance, -distance])
+            .filter(|&shift| {
+                reference_row(y, r.h, shift)
+                    .is_some_and(|p| line == previous.row(r.y + p, r.x, r.w))
+            })
+            .take(4);
+        for shift in candidates {
+            let (mut matches, mut overlap) = (0, 0);
+            for &(index, row) in probes {
+                if let Some(p) = reference_row(index, r.h, shift) {
+                    overlap += 1;
+                    matches += usize::from(row == previous.row(r.y + p, r.x, r.w));
+                }
+            }
+            if matches >= 3 && matches * 4 >= overlap * 3 {
+                return shift;
             }
         }
     }
-    let best = (0..votes.len())
-        .max_by_key(|&i| (votes[i], std::cmp::Reverse(i.abs_diff(RANGE))))
-        .unwrap();
-    if votes[best] >= 3 && votes[best] * 2 > sampled {
-        best as i16 - RANGE as i16
-    } else {
-        0
-    }
+    0
 }
 
 // Large updates negotiate Zstandard. A scroll sends a row mask and replacement
@@ -608,7 +670,7 @@ impl Patch {
     }
 
     pub async fn send(&self, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
-        let mut head = [0; 16];
+        let mut head = [0; 18];
         let mut flags = if self.shift == 0 { 0 } else { SCROLL_FLAG };
         if self.zstd {
             flags |= ZSTD_FLAG;
@@ -626,16 +688,19 @@ impl Patch {
         {
             pair.copy_from_slice(&(v as u16).to_be_bytes())
         }
-        out.write_all(&head).await?;
         if self.shift != 0 {
-            out.write_i16(self.shift).await?;
+            head[16..].copy_from_slice(&self.shift.to_be_bytes());
         }
-        out.write_all(&self.data).await?;
-        out.flush().await?;
+        let n = if self.shift == 0 { 16 } else { 18 };
+        crate::stream::write_bytes(out, &head[..n]).await?;
+        crate::stream::write_bytes(out, &self.data).await?;
+        tokio::time::timeout(crate::stream::TIMEOUT, out.flush()).await??;
         Ok(())
     }
     pub async fn read(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<Self>> {
-        let header = input.read_u32().await?;
+        let mut prefix = [0; 4];
+        crate::stream::read_bytes(input, &mut prefix).await?;
+        let header = u32::from_be_bytes(prefix);
         if header == 0 {
             return Ok(None);
         }
@@ -650,7 +715,7 @@ impl Patch {
         let n = (header & !(SCROLL_FLAG | ZSTD_FLAG | TILE_FLAG | SPATIAL_FLAG)) as usize;
         ensure!(n > 0 && n <= MAX * MAX * 4, "invalid frame size");
         let mut head = [0; 12];
-        input.read_exact(&mut head).await?;
+        crate::stream::read_bytes(input, &mut head).await?;
         let [w, h, x, y, rw, rh] =
             std::array::from_fn(|i| u16::from_be_bytes([head[2 * i], head[2 * i + 1]]) as usize);
         let r = Rect { x, y, w: rw, h: rh };
@@ -667,7 +732,9 @@ impl Patch {
         };
         ensure!(n <= bound, "frame exceeds compressed size limit");
         let shift = if header & SCROLL_FLAG != 0 {
-            let shift = input.read_i16().await?;
+            let mut bytes = [0; 2];
+            crate::stream::read_bytes(input, &mut bytes).await?;
+            let shift = i16::from_be_bytes(bytes);
             ensure!(
                 shift != 0 && usize::from(shift.unsigned_abs()) < rh,
                 "invalid scroll displacement"
@@ -677,7 +744,7 @@ impl Patch {
             0
         };
         let mut data = vec![0; n];
-        input.read_exact(&mut data).await?;
+        crate::stream::read_bytes(input, &mut data).await?;
         Ok(Some(Self {
             w,
             h,
@@ -714,6 +781,35 @@ mod tests {
         let mut wire = Vec::new();
         p.send(&mut wire).await?;
         Ok(Patch::read(&mut wire.as_slice()).await?.unwrap())
+    }
+
+    #[test]
+    fn large_scroll_transmits_only_the_new_band() -> Result<()> {
+        let original = noise(641, 401);
+        let stride = original.w * 3;
+        let distance = 128;
+        let mut encoder = Encoder::with_zstd()?;
+        for shift in [distance as i16, -(distance as i16)] {
+            let mut frame = original.clone();
+            let offset = distance * stride;
+            let end = frame.rgb.len() - offset;
+            if shift > 0 {
+                frame.rgb.copy_within(offset.., 0);
+                frame.rgb[end..].fill(0);
+            } else {
+                frame.rgb.copy_within(..end, offset);
+                frame.rgb[..offset].fill(0);
+            }
+            let patch = encoder
+                .update(&frame, &original, frame.rect(), true)?
+                .unwrap();
+            assert_eq!(patch.shift, shift);
+            assert!(patch.data.len() < 256);
+            let mut decoded = original.clone();
+            decoded.apply(&patch)?;
+            assert_eq!(decoded.rgb, frame.rgb);
+        }
+        Ok(())
     }
 
     #[tokio::test]
