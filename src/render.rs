@@ -113,12 +113,33 @@ impl Renderer {
         f: &Frame,
         patch: Option<&Patch>,
     ) -> Result<bool> {
+        self.draw_damage(out, size, f, patch.map(|p| p.r), patch)
+    }
+
+    pub fn draw_region(
+        &mut self,
+        out: &mut impl Write,
+        size: WindowSize,
+        f: &Frame,
+        region: Rect,
+    ) -> Result<bool> {
+        self.draw_damage(out, size, f, Some(region), None)
+    }
+
+    fn draw_damage(
+        &mut self,
+        out: &mut impl Write,
+        size: WindowSize,
+        f: &Frame,
+        damage: Option<Rect>,
+        patch: Option<&Patch>,
+    ) -> Result<bool> {
         if f.w == 0 {
             return Ok(false);
         }
         let layout = (size, f.w, f.h);
         let resized = self.layout != Some(layout);
-        if !resized && patch.is_none() {
+        if !resized && damage.is_none() {
             return Ok(false);
         }
         self.layout = Some(layout);
@@ -127,7 +148,7 @@ impl Renderer {
             self.buf.extend_from_slice(CLEAR.as_bytes())
         }
         let b = viewport(size, f);
-        let changed = patch.filter(|_| !resized).map_or(f.rect(), |p| p.r);
+        let changed = damage.filter(|_| !resized).unwrap_or_else(|| f.rect());
         let split = patch
             .filter(|_| !resized && self.mode != Mode::Iterm)
             .and_then(split_tile_damage);
@@ -186,25 +207,7 @@ impl Renderer {
                 }
                 self.buf.extend_from_slice(b"\x1b[?2026l");
             }
-            Mode::Iterm => {
-                move_to(&mut self.buf, 0, 0)?;
-                write!(
-                    self.buf,
-                    "\x1b]1337;File=inline=1;width={};height={};preserveAspectRatio=0:",
-                    b.w, b.h
-                )?;
-                let mut encoded = base64::write::EncoderWriter::new(&mut self.buf, &STANDARD);
-                {
-                    let mut enc = png::Encoder::new(&mut encoded, f.w as u32, f.h as u32);
-                    enc.set_color(png::ColorType::Rgb);
-                    enc.set_depth(png::BitDepth::Eight);
-                    enc.set_compression(png::Compression::Fastest);
-                    let mut writer = enc.write_header()?;
-                    writer.write_image_data(&f.rgb)?;
-                    writer.finish()?;
-                }
-                encoded.finish()?.push(7);
-            }
+            Mode::Iterm => iterm(&mut self.buf, f, b, changed)?,
             Mode::Sixel => {
                 let (cw, ch) = cell(size);
                 let known_cells = size.pixel_width.map(usize::from)
@@ -263,6 +266,80 @@ impl Renderer {
     }
 }
 
+fn iterm(out: &mut Vec<u8>, f: &Frame, b: Rect, changed: Rect) -> Result<()> {
+    let changed_cells = dirty_cells(b, f, changed);
+    let mut tile_w = iterm_tile_cells(b.w, f.w);
+    let mut tile_h = iterm_tile_cells(b.h, f.h);
+    let right = changed_cells.x + changed_cells.w;
+    let bottom = changed_cells.y + changed_cells.h;
+    // A full upload is cheaper for dense motion. Smaller updates overwrite
+    // fixed tiles; doubling the grid limits PNG count and retained images.
+    if changed.w * changed.h * 2 >= f.w * f.h {
+        (tile_w, tile_h) = (b.w, b.h);
+    } else {
+        while (right.div_ceil(tile_w) - changed_cells.x / tile_w)
+            * (bottom.div_ceil(tile_h) - changed_cells.y / tile_h)
+            > 8
+        {
+            tile_w = (tile_w * 2).min(b.w);
+            tile_h = (tile_h * 2).min(b.h);
+        }
+    }
+    let mut rgb = Vec::new();
+    for row in changed_cells.y / tile_h..bottom.div_ceil(tile_h) {
+        let y = row * tile_h;
+        let h = tile_h.min(b.h - y);
+        for col in changed_cells.x / tile_w..right.div_ceil(tile_w) {
+            let x = col * tile_w;
+            let w = tile_w.min(b.w - x);
+            let area = Rect {
+                x: x * f.w / b.w,
+                y: y * f.h / b.h,
+                w: w * f.w / b.w,
+                h: h * f.h / b.h,
+            };
+            let start = area.y * f.w * 3;
+            let rows = &f.rgb[start..start + area.h * f.w * 3];
+            let data = if area.w == f.w {
+                rows
+            } else {
+                rgb.clear();
+                rgb.reserve(area.w * area.h * 3);
+                for row in rows.chunks_exact(f.w * 3) {
+                    rgb.extend_from_slice(&row[area.x * 3..(area.x + area.w) * 3]);
+                }
+                &rgb
+            };
+            write!(out, "\x1b[{};{}H", b.y + y + 1, b.x + x + 1)?;
+            write!(
+                out,
+                "\x1b]1337;File=inline=1;width={w};height={h};preserveAspectRatio=0:"
+            )?;
+            let mut encoded = base64::write::EncoderWriter::new(&mut *out, &STANDARD);
+            let mut png = png::Encoder::new(&mut encoded, area.w as u32, area.h as u32);
+            png.set_color(png::ColorType::Rgb);
+            png.set_depth(png::BitDepth::Eight);
+            png.set_compression(png::Compression::Fastest);
+            let mut writer = png.write_header()?;
+            writer.write_image_data(data)?;
+            writer.finish()?;
+            encoded.finish()?.push(7);
+        }
+    }
+    Ok(())
+}
+
+// The protocol places PNGs at whole cells. Snap each tile to boundaries that
+// are also whole source pixels, keeping the scale identical to the full image.
+fn iterm_tile_cells(cells: usize, pixels: usize) -> usize {
+    let (mut a, mut b) = (cells, pixels);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let pixels_per_group = pixels / a;
+    cells / a * (32 / pixels_per_group).max(1)
+}
+
 // A terminal edit has its own compositing cost. Split large, scattered tile
 // updates only when a pair of bounding boxes saves substantial pixel work.
 fn split_tile_damage(p: &Patch) -> Option<[Rect; 2]> {
@@ -270,36 +347,24 @@ fn split_tile_damage(p: &Patch) -> Option<[Rect; 2]> {
     if p.r.w * p.r.h < 256 * 256 {
         return None;
     }
-    let tiles: Vec<_> = tiles.collect();
+    let mut buckets = [[None::<Rect>; 8]; 2];
+    for tile in tiles {
+        for (axis, (offset, extent)) in [(tile.y - p.r.y, p.r.h), (tile.x - p.r.x, p.r.w)]
+            .into_iter()
+            .enumerate()
+        {
+            let bucket = ((offset + 1) * 8).div_ceil(extent) - 1;
+            let entry = &mut buckets[axis][bucket];
+            *entry = Some(entry.map_or(tile, |old| old.union(tile)));
+        }
+    }
     let mut best = None;
     let mut cost = p.r.w * p.r.h * 3 / 4;
-    for vertical in [false, true] {
-        let (start, length) = if vertical {
-            (p.r.x, p.r.w)
-        } else {
-            (p.r.y, p.r.h)
-        };
-        for eighth in 1..8 {
-            let cut = start + length * eighth / 8;
-            let mut bounds: [Option<Rect>; 2] = [None, None];
-            for &r in &tiles {
-                let pos = if vertical { r.x } else { r.y };
-                let b = &mut bounds[usize::from(pos >= cut)];
-                *b = Some(match *b {
-                    None => r,
-                    Some(old) => {
-                        let x = old.x.min(r.x);
-                        let y = old.y.min(r.y);
-                        Rect {
-                            x,
-                            y,
-                            w: (old.x + old.w).max(r.x + r.w) - x,
-                            h: (old.y + old.h).max(r.y + r.h) - y,
-                        }
-                    }
-                });
-            }
-            if let [Some(a), Some(b)] = bounds {
+    for bins in buckets {
+        for cut in 1..bins.len() {
+            let (left, right) = bins.split_at(cut);
+            let bounds = |bins: &[Option<Rect>]| bins.iter().flatten().copied().reduce(Rect::union);
+            if let (Some(a), Some(b)) = (bounds(left), bounds(right)) {
                 let area = a.w * a.h + b.w * b.h;
                 if area < cost {
                     cost = area;
@@ -419,6 +484,86 @@ fn sixel(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iterm_png_updates_restore_source_pixels_at_the_original_scale() -> Result<()> {
+        use std::io::Cursor;
+
+        let mut f = Frame {
+            w: 640,
+            h: 360,
+            rgb: (0..640 * 360 * 3).map(|n| (n % 251) as u8).collect(),
+        };
+        let mut renderer = Renderer::new(Mode::Iterm);
+        for cols in [64, 49] {
+            let s = WindowSize {
+                cols,
+                rows: 20,
+                pixel_width: Some(cols * 10),
+                pixel_height: Some(400),
+            };
+            let bounds = viewport(s, &f);
+            let mut canvas = vec![0; f.rgb.len()];
+            for change in [
+                f.rect(),
+                Rect {
+                    x: 58,
+                    y: 57,
+                    w: 8,
+                    h: 9,
+                },
+                Rect {
+                    x: 631,
+                    y: 353,
+                    w: 9,
+                    h: 7,
+                },
+            ] {
+                for y in change.y..change.y + change.h {
+                    for x in change.x..change.x + change.w {
+                        f.rgb[(y * f.w + x) * 3] ^= 231;
+                    }
+                }
+                let mut output = Vec::new();
+                renderer.draw_region(&mut output, s, &f, change)?;
+                let mut uploads = 0;
+                for command in std::str::from_utf8(&output)?.split("\x1b[") {
+                    let Some((position, command)) =
+                        command.split_once("H\x1b]1337;File=inline=1;width=")
+                    else {
+                        continue;
+                    };
+                    let (row, col) = position.split_once(';').unwrap();
+                    let x = col.parse::<usize>()? - 1 - bounds.x;
+                    let y = row.parse::<usize>()? - 1 - bounds.y;
+                    let (cols, command) = command.split_once(";height=").unwrap();
+                    let (rows, data) = command.split_once(";preserveAspectRatio=0:").unwrap();
+                    let data = STANDARD.decode(data.strip_suffix('\x07').unwrap())?;
+                    let mut png = png::Decoder::new(Cursor::new(data)).read_info()?;
+                    let mut rgb = vec![0; png.output_buffer_size().unwrap()];
+                    let info = png.next_frame(&mut rgb)?;
+                    let w = info.width as usize;
+                    let h = info.height as usize;
+                    assert_eq!(w * bounds.w, cols.parse::<usize>()? * f.w);
+                    assert_eq!(h * bounds.h, rows.parse::<usize>()? * f.h);
+                    assert_eq!((x * f.w % bounds.w, y * f.h % bounds.h), (0, 0));
+                    for (dy, row) in rgb.chunks_exact(w * 3).enumerate() {
+                        let start = ((y * f.h / bounds.h + dy) * f.w + x * f.w / bounds.w) * 3;
+                        canvas[start..start + row.len()].copy_from_slice(row);
+                    }
+                    uploads += 1;
+                }
+                if change == f.rect() {
+                    assert_eq!(uploads, 1);
+                }
+                if cols == 64 && change.x == 58 {
+                    assert_eq!(uploads, 4);
+                }
+                assert_eq!(canvas, f.rgb);
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn distant_motion_is_repainted_in_small_regions() -> Result<()> {

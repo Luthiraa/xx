@@ -433,3 +433,67 @@ async fn encrypted_chat_and_voice_during_an_idle_share() -> Result<()> {
     .await??;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "release benchmark: cargo test --release hd_cursor_latency -- --ignored --nocapture"]
+async fn hd_cursor_latency() -> Result<()> {
+    let mut off = wave_frame(&wave_background(1920, 1080), 0.);
+    if let Some(path) = std::env::var_os("XX_BENCH_RGB") {
+        let rgb = std::fs::read(path)?;
+        ensure!(rgb.len() == off.rgb.len(), "expected 1920x1080 RGB input");
+        off.rgb = rgb;
+    }
+    let mut on = off.clone();
+    for y in 600..617 {
+        let start = (y * on.w + 800) * 3;
+        for value in &mut on.rgb[start..start + 9 * 3] {
+            *value ^= 255;
+        }
+    }
+    let frames = [Arc::new(off), Arc::new(on)];
+    let (tx, rx) = channel::channel(Some(frames[0].clone()));
+    let (server, client) = connected_pair(peer::COMMS_PROTOCOL).await?;
+    let sender = tokio::spawn(stream::send(server, rx, None, 120, |_| Ok(())));
+    let size = termina::WindowSize {
+        cols: 192,
+        rows: 56,
+        pixel_width: Some(1920),
+        pixel_height: Some(1120),
+    };
+    let mut renderer = render::Renderer::new(Mode::Iterm);
+    let mut output = Vec::new();
+    let mut samples = Vec::new();
+    let mut bytes = 0;
+    let mut start = Instant::now();
+    let mut index = 0;
+    let viewer = stream::view(client, |frame, patch, _| {
+        if patch.is_none() {
+            return Ok(());
+        }
+        output.clear();
+        renderer.draw(&mut output, size, frame, patch)?;
+        if index > 8 {
+            samples.push(start.elapsed());
+            bytes += output.len();
+        }
+        ensure!(frame.rgb == frames[index % 2].rgb, "wrong decoded pixels");
+        if samples.len() == 100 {
+            anyhow::bail!("benchmark complete");
+        }
+        index += 1;
+        start = Instant::now();
+        tx.send_replace(Some(frames[index % 2].clone()));
+        Ok(())
+    });
+    let result = timeout(Duration::from_secs(15), viewer).await?;
+    sender.abort();
+    assert_eq!(result.unwrap_err().to_string(), "benchmark complete");
+    samples.sort_unstable();
+    println!(
+        "1080p cursor, publish to iTerm command buffer: median {} us, p95 {} us, {} bytes/update",
+        ((samples[49] + samples[50]) / 2).as_micros(),
+        samples[94].as_micros(),
+        bytes / samples.len()
+    );
+    Ok(())
+}

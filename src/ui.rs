@@ -264,17 +264,16 @@ impl Ui {
                 if resized {
                     self.renderer.draw(&mut self.term, size, &preview, None)?;
                 } else {
-                    // iTerm encodes a whole PNG. SIXEL without cell metrics repaints the whole image.
-                    if self.renderer.mode == Mode::Iterm
-                        || (self.renderer.mode == Mode::Sixel
-                            && (size.pixel_width.is_none() || size.pixel_height.is_none()))
+                    if self.renderer.mode == Mode::Iterm {
+                        dirty = dirty.into_iter().reduce(Rect::union).into_iter().collect();
+                    } else if self.renderer.mode == Mode::Sixel
+                        && (size.pixel_width.is_none() || size.pixel_height.is_none())
                     {
                         dirty.truncate(1);
                     }
                     for edge in dirty {
-                        let patch = preview.encode(edge)?;
                         self.renderer
-                            .draw(&mut self.term, size, &preview, Some(&patch))?;
+                            .draw_region(&mut self.term, size, &preview, edge)?;
                     }
                 }
                 self.bar(size, " xx   SELECT PANE", hint)?;
