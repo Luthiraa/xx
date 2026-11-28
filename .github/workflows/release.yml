@@ -43,6 +43,9 @@ jobs:
         run: |
           cargo build --release --locked
           cargo test --release --locked
+      - name: Check X11 capture against a virtual display
+        if: matrix.runner == 'ubuntu-22.04'
+        run: xvfb-run -a cargo test --release --locked --test x11_capture -- --ignored
       - name: Package and smoke-test the executable
         run: python scripts/package.py
       - name: Smoke-test the Unix installer

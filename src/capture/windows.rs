@@ -149,8 +149,3 @@ pub fn native(args: &[String]) -> Result<()> {
     Handler::start(settings)?;
     Ok(())
 }
-pub async fn stream(id: String, fps: u32, edge: usize, out: Output) -> Result<()> {
-    let mut cmd = helper()?;
-    cmd.args(["_capture", &id, &fps.to_string(), &edge.to_string()]);
-    pump(cmd, out).await
-}

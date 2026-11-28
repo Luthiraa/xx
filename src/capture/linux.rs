@@ -9,10 +9,11 @@ use std::{
     time::{Duration, Instant},
 };
 use x11rb::{
-    connection::Connection,
+    connection::{Connection, RequestConnection},
     protocol::{
         Event,
         composite::{ConnectionExt as _, Redirect},
+        damage::{self, ConnectionExt as _, ReportLevel},
         xproto::{
             AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat,
             ImageOrder,
@@ -113,6 +114,18 @@ pub fn native(args: &[String]) -> Result<()> {
     .check()?;
     c.composite_redirect_window(id, Redirect::AUTOMATIC)?
         .check()?;
+    let damage = if c
+        .extension_information(damage::X11_EXTENSION_NAME)?
+        .is_some()
+        && c.damage_query_version(1, 1)?.reply()?.major_version == 1
+    {
+        let handle = c.generate_id()?;
+        c.damage_create(handle, id, ReportLevel::NON_EMPTY)?
+            .check()?;
+        Some(handle)
+    } else {
+        None
+    };
     let pix = c.generate_id()?;
     let interval = Duration::from_secs_f64(1. / f64::from(fps));
     let mut rgb = Vec::new();
@@ -135,23 +148,39 @@ pub fn native(args: &[String]) -> Result<()> {
         let stride = (w * bpp).div_ceil(align) * align;
         // The named pixmap stays valid across ordinary draws. Reacquire it when
         // the window's backing storage may have changed.
+        let mut dirty = true;
         loop {
-            let now = Instant::now();
             let mut rebind = false;
-            while let Some(event) = c.poll_for_event()? {
-                match event {
+            let mut event = if damage.is_some() && !dirty {
+                Some(c.wait_for_event()?)
+            } else {
+                c.poll_for_event()?
+            };
+            while let Some(e) = event {
+                match e {
                     Event::DestroyNotify(_) | Event::UnmapNotify(_) => {
                         bail!("shared window closed or unmapped")
                     }
                     Event::ConfigureNotify(_) | Event::MapNotify(_) | Event::ReparentNotify(_) => {
                         rebind = true
                     }
+                    Event::DamageNotify(_) => dirty = true,
                     _ => (),
                 }
+                event = c.poll_for_event()?;
             }
             if rebind {
                 break;
             }
+            if let Some(handle) = damage {
+                if !dirty {
+                    continue;
+                }
+                // Clear before GetImage: a draw racing the read must wake the next frame.
+                c.damage_subtract(handle, x11rb::NONE, x11rb::NONE)?;
+                dirty = false;
+            }
+            let now = Instant::now();
             let image = c
                 .get_image(
                     ImageFormat::Z_PIXMAP,
@@ -172,9 +201,7 @@ pub fn native(args: &[String]) -> Result<()> {
 }
 pub async fn stream(id: String, fps: u32, edge: usize, out: Output) -> Result<()> {
     if !wayland() {
-        let mut cmd = helper()?;
-        cmd.args(["_capture", &id, &fps.to_string(), &edge.to_string()]);
-        return pump(cmd, out).await;
+        return stream_native(id, fps, edge, out).await;
     }
     ensure!(
         id == "portal",

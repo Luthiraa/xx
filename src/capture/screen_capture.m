@@ -76,10 +76,13 @@
 
 static void handleShareableContent(SCShareableContent *content, NSError *error, unsigned int wid, int fps, int edge) {
     if (error) { fprintf(stderr, "%s\n", error.localizedDescription.UTF8String); exit(1); }
-    NSMutableArray *list = [NSMutableArray array];
+    NSMutableArray *list = wid == 0 ? [NSMutableArray array] : nil;
     SCWindow *target = nil;
     for (SCWindow *window in content.windows) {
-        if (window.windowID == wid) target = window;
+        if (wid != 0) {
+            if (window.windowID == wid) { target = window; break; }
+            continue;
+        }
         if (window.windowLayer != 0 || window.frame.size.width < 16 || window.frame.size.height < 16) continue;
         NSString *app = window.owningApplication.applicationName ?: @"Window";
         NSString *title = window.title.length ? [NSString stringWithFormat:@"%@  ·  %@", app, window.title] : app;

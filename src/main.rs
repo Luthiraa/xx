@@ -104,17 +104,22 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
         r=frames.wait_for(|f|f.is_some())=>r?.as_ref().unwrap().clone(),
         r=input.quit()=>return r
     };
+    let bounds = first.rect();
     let crop = if o.pane {
-        Some(ui.pane(input, &first).await?)
+        tokio::select! {
+            result = ui.pane(input, &first) => Some(result?),
+            result = &mut src.worker => return result?,
+        }
     } else {
         o.crop
     };
+    drop(first);
     if let Some(r) = crop {
         ensure!(
-            r.inside(first.w, first.h),
+            r.inside(bounds.w, bounds.h),
             "crop exceeds the {} × {} px capture",
-            first.w,
-            first.h
+            bounds.w,
+            bounds.h
         )
     }
     let ln = TcpListener::bind(o.listen)
@@ -136,7 +141,7 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
     let stream = stream::send_session(
         peer,
         frames,
-        crop.map(|r| (r, first.rect())),
+        crop.map(|r| (r, bounds)),
         o.fps,
         wire,
         |status| screen.borrow_mut().stats(status),

@@ -24,7 +24,11 @@ use macos as platform;
 #[cfg(windows)]
 use windows as platform;
 
+#[cfg(target_os = "linux")]
+use platform::stream;
 pub use platform::{list, native};
+#[cfg(not(target_os = "linux"))]
+use stream_native as stream;
 pub const DEFAULT_FPS: u32 = 120;
 pub fn parse_fps(value: &str) -> Result<u32> {
     let fps = value.parse()?;
@@ -43,12 +47,17 @@ impl Drop for Capture {
 }
 pub fn start(id: String, fps: u32, edge: usize) -> Capture {
     let (tx, frames) = watch::channel(None);
-    let worker = tokio::spawn(async move { platform::stream(id, fps, edge, tx).await });
+    let worker = tokio::spawn(stream(id, fps, edge, tx));
     Capture { frames, worker }
 }
 pub type Output = watch::Sender<Option<Arc<Frame>>>;
 fn helper() -> Result<Command> {
     Ok(Command::new(std::env::current_exe()?))
+}
+async fn stream_native(id: String, fps: u32, edge: usize, out: Output) -> Result<()> {
+    let mut cmd = helper()?;
+    cmd.args(["_capture", &id, &fps.to_string(), &edge.to_string()]);
+    pump(cmd, out).await
 }
 async fn pump(mut cmd: Command, out: Output) -> Result<()> {
     #[cfg(unix)]
@@ -78,10 +87,11 @@ async fn pump(mut cmd: Command, out: Output) -> Result<()> {
     #[cfg(windows)]
     let input = child.stdout.take().unwrap();
     let mut input = BufReader::with_capacity(64 * 1024, input);
-    let errors = child.stderr.take().unwrap();
+    let mut errors = child.stderr.take().unwrap();
     let log = tokio::spawn(async move {
         let mut buf = Vec::new();
-        errors.take(8192).read_to_end(&mut buf).await?;
+        (&mut errors).take(8192).read_to_end(&mut buf).await?;
+        tokio::io::copy(&mut errors, &mut tokio::io::sink()).await?;
         std::io::Result::Ok(String::from_utf8_lossy(&buf).trim().to_owned())
     });
     let mut frame = Frame::default();
@@ -242,7 +252,10 @@ mod tests {
     #[tokio::test]
     async fn helper_exit_closes_capture_even_after_the_last_frame() {
         let mut cmd = Command::new("sh");
-        cmd.args(["-c", "printf 'P6\n1 1\n255\noldP6\n1 1\n255\nnew'"]);
+        cmd.args([
+            "-c",
+            "head -c 262144 /dev/zero >&2 && printf 'P6\n1 1\n255\noldP6\n1 1\n255\nnew'",
+        ]);
         let (tx, frames) = watch::channel(None);
         assert!(
             tokio::time::timeout(std::time::Duration::from_secs(3), pump(cmd, tx))

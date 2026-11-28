@@ -44,8 +44,3 @@ pub async fn list() -> Result<Vec<(String, String)>> {
         .filter_map(|v| Some((v["ID"].as_str()?.into(), v["Title"].as_str()?.into())))
         .collect())
 }
-pub async fn stream(id: String, fps: u32, edge: usize, out: Output) -> Result<()> {
-    let mut cmd = helper()?;
-    cmd.args(["_capture", &id, &fps.to_string(), &edge.to_string()]);
-    pump(cmd, out).await
-}
