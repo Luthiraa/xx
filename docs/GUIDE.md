@@ -59,9 +59,11 @@ In PowerShell you can type `Get-Clipboard -Raw | xx join`, copy the invitation f
 
 Open a separate control terminal so the source window stays usable. You can also keep a chat running in its own terminal while sharing.
 
-1. Run `xx share` on the sender and select the terminal window. For a pane, run `xx share --pane`. Drag across the pane or click two opposite corners in the preview. Press **Enter** or click **Share** to confirm the outlined area. Press **R** or click **Reset** to start over.
+1. Run `xx share` on the sender and select the application or terminal window. For a pane, run `xx share --pane`. Drag across the pane or click two opposite corners in the preview. Press **Enter** or click **Share** to confirm the outlined area. Press **R** or click **Reset** to start over.
 2. Send the complete invitation beginning with `xx://` privately to the viewer. It grants access to one session. Leave the sender on **Waiting for one viewer**.
 3. Run `xx join` on the viewer, paste the invitation at the hidden prompt, and press Enter. The viewer starts with the entire share in view. Press **z** to read a smaller area at higher detail, use the **arrow keys** to move around, and press **z** again to see the whole share. Either side can press **q** or **Ctrl+C** to end the session.
+
+The Audacity demo uses scripted mouse and keyboard input and two released v0.4.0 clients in one Linux VM. The sender shares the Audacity window. The peer switches between chat and the live SIXEL view in xterm over a direct TLS 1.3 connection. The soundtrack uses the original take and Audacity’s exported stereo WAV. [Watch the edit](media/audacity-session.mp4?raw=1) · [Download the edited track](media/night-drive.wav?raw=1)
 
 `xx demo` runs both encrypted endpoints locally with an animated test image. Press **c** to try chat with a local echo. The demo uses no audio devices.
 
@@ -121,7 +123,7 @@ Native Kitty can move existing pixels during scrolling and apply corrections in 
 
 ### UHD video
 
-The [side-by-side recording](media/uhd-share.mp4?raw=1) shows a 3840 × 2160, 60 fps film source and the live terminal receiver. FFmpeg fed decoded frames into the capture pipe. The sender and viewer ran over a local TLS 1.3 connection on one Apple Silicon Mac. The viewer ran in a pseudo-terminal. A headless xterm.js emulator with its image add-on and a native canvas decoded the actual terminal output. The recorder counted **353 image updates during 7.08 seconds of source playback** (49.9 fps). The two panels are scaled to fit the recording. The [received JPEG](media/received-4k.jpg?raw=1) preserves all 3840 × 2160 pixels.
+In the v0.4.0 UHD playback test, the terminal receiver displayed **353 image updates in 7.08 seconds** (49.9 fps). FFmpeg fed decoded 3840 × 2160, 60 fps film frames into the capture pipe. The sender and viewer ran over local TLS 1.3 on one Apple Silicon Mac. A headless xterm.js emulator with its image add-on and a native canvas decoded the viewer’s pseudo-terminal output. [UHD benchmark recording](https://github.com/Luthiraa/xx/raw/refs/tags/v0.4.0/docs/media/uhd-share.mp4) · [Full-resolution received frame](https://github.com/Luthiraa/xx/raw/refs/tags/v0.4.0/docs/media/received-4k.jpg)
 
 The separate release benchmark below starts with decoded frames in memory and measures frame publication through TLS, receiver decode and terminal command generation. It excludes desktop capture, physical network transit, terminal painting and display refresh. The iTerm results are medians of three runs at a 1:1 viewport. The Windows Terminal rows use its SIXEL grid on the same Mac.
 

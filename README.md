@@ -11,9 +11,9 @@ npm install -g xduet
 
 <p><samp>start a conversation with <strong>xduet chat</strong> and send the invitation privately. on the other device, run <strong>xduet join</strong> and paste it. <strong>xx</strong> is the short command. press F2 for the mic, F3 for playback, or Esc to end the chat.</samp></p>
 
-[![Big Buck Bunny playing beside the live xduet terminal receiver](docs/media/uhd-share.jpg)](docs/media/uhd-share.mp4?raw=1)
+[![Play the 38-second demo of Audacity beside the live xduet terminal](docs/media/audacity-session.jpg)](https://cdn.jsdelivr.net/gh/Luthiraa/xx@80856880c09ec8bb8d7542ed4274f29c5d06782a/docs/media/audacity-session.mp4)
 
-<p><samp>3840 × 2160 video over TLS 1.3. the terminal receiver displayed 50 updates per second on one Mac. <a href="docs/media/uhd-share.mp4?raw=1">watch the recording</a> · <a href="docs/media/received-4k.jpg?raw=1">open a received 4K frame</a> · <a href="docs/GUIDE.md#uhd-video">measurements and film credit</a></samp></p>
+<p><samp>a peer asks for a shorter intro in chat. watch the host cut the count-in, fade the last bar and export <em>Night Drive</em> in Audacity. <a href="https://cdn.jsdelivr.net/gh/Luthiraa/xx@80856880c09ec8bb8d7542ed4274f29c5d06782a/docs/media/night-drive.wav">hear the exported WAV</a></samp></p>
 
 <p><samp>run <strong>xx share</strong> in a separate terminal to share a window. use <strong>xx share --pane</strong> for a selection or <strong>xx share --video</strong> for a movie. the viewer runs <strong>xx join</strong> and pastes the invitation. UHD requires v0.4.0 on both devices. <a href="docs/GUIDE.md#install-without-nodejs">get the v0.4.0 binaries</a> · <a href="docs/media/screen-share.mp4?raw=1">pane, chat and voice demo</a></samp></p>
 
