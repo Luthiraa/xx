@@ -17,6 +17,7 @@ WORKSPACE_NOTICES = {
     "8852b424193ca41602281b3d7540d7c8ed51e49a": "objc2.txt",  # dispatch2
     "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df": "objc2.txt",  # objc2
     "8d214f5477365ffcbcbb7de058c86ed9a518efb7": "objc2.txt",  # objc2-encode
+    "97c3bb9b2363c0b46ac1633858bf1054fd02a980": "dasp_sample.txt",
 }
 
 def collect(target, output):

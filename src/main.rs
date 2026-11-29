@@ -111,7 +111,7 @@ async fn invite(
 async fn chat_session(
     ui: &mut Ui,
     input: &mut Input,
-    tls: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    tls: tokio_rustls::TlsStream<TcpStream>,
 ) -> Result<()> {
     let (local, wire) = comms::chat_channels();
     let screen = session::Screen::new(ui, session::Role::Chat, true)?;
@@ -231,7 +231,7 @@ async fn join(ui: &mut Ui, input: &mut Input, piped: Option<Invite>) -> Result<(
     )?;
     let peer = tokio::select! {r=async{let raw=timeout(Duration::from_secs(8),TcpStream::connect(&invite.addr)).await??;raw.set_nodelay(true)?;peer::connect(&invite,raw).await}=>r.context("connecting to sender")?,r=input.quit()=>return r};
     if peer.get_ref().1.alpn_protocol() == Some(peer::CHAT_PROTOCOL) {
-        chat_session(ui, input, peer).await
+        chat_session(ui, input, peer.into()).await
     } else {
         watch(ui, input, peer, session::Role::Viewer).await
     }
@@ -364,7 +364,7 @@ async fn app(cli: Cli, piped: Option<Invite>) -> Result<()> {
     match action {
         Action::Chat(network) => {
             let tls = invite(&mut ui, &mut input, network, true).await?;
-            chat_session(&mut ui, &mut input, tls).await
+            chat_session(&mut ui, &mut input, tls.into()).await
         }
         Action::Share(o) => share(&mut ui, &mut input, o).await,
         Action::Join => join(&mut ui, &mut input, piped).await,

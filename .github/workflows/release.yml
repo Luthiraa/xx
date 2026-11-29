@@ -17,6 +17,7 @@ jobs:
   build:
     name: Build and test on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -39,10 +40,19 @@ jobs:
         run: |
           "CARGO_BUILD_TARGET=x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
           "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
+      - name: Install ALSA build headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
       - name: Build and test
         run: |
           cargo build --release --locked
           cargo test --release --locked
+      - name: Test capture and playback on native ALSA virtual devices
+        if: runner.os == 'Linux'
+        run: |
+          export ALSA_CONFIG_PATH="$RUNNER_TEMP/xx-null.conf" XX_TEST_VIRTUAL_AUDIO=1
+          echo 'pcm.!default { type null }' > "$ALSA_CONFIG_PATH"
+          cargo test --release --locked --bin xx voice::tests::native_ -- --ignored
       - name: Check X11 capture against a virtual display
         if: matrix.runner == 'ubuntu-22.04'
         run: xvfb-run -a cargo test --release --locked --test x11_capture -- --ignored

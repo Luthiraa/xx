@@ -37,27 +37,6 @@ copy /y "%XX_TEST_RELEASE%\SHA256SUMS" "%~2\" >nul || exit /b 1
 exit /b 0
 '@ | Set-Content (Join-Path $env:XX_TEST_TOOLS 'gh.cmd') -Encoding ASCII
 
-    @'
-@echo off
-if not "%~1"=="install" exit /b 2
-if not "%~4"=="Gyan.FFmpeg" exit /b 2
-copy /y "%SystemRoot%\System32\hostname.exe" "%XX_TEST_TOOLS%\ffmpeg.exe" >nul || exit /b 1
-copy /y "%SystemRoot%\System32\hostname.exe" "%XX_TEST_TOOLS%\ffplay.exe" >nul || exit /b 1
-exit /b 0
-'@ | Set-Content (Join-Path $env:XX_TEST_TOOLS 'winget.cmd') -Encoding ASCII
-
-    # Hide the runner's own app installations so the smoke test can exercise
-    # the package-manager path without looking up or changing real packages.
-    function Get-Command {
-        [CmdletBinding()]
-        param([string]$Name, [string]$CommandType)
-        $extension = if ($Name -in @('gh', 'winget')) { '.cmd' } else { '' }
-        $mock = Join-Path $env:XX_TEST_TOOLS ($Name + $extension)
-        if (Test-Path -LiteralPath $mock) {
-            Microsoft.PowerShell.Core\Get-Command $mock -CommandType Application
-        }
-    }
-
     $env:Path = "$env:XX_TEST_TOOLS;$oldPath"
     $null = [IO.Directory]::CreateDirectory($env:XX_BIN_DIR)
     $exe = Join-Path $env:XX_BIN_DIR 'xx.exe'
@@ -66,7 +45,6 @@ exit /b 0
     $identity = & $exe --version
     if ($LASTEXITCODE -ne 0 -or $identity -ne 'xx 0.2.2') { throw 'Installed binary failed to start.' }
     if (!(Test-Path -LiteralPath (Join-Path $env:XX_BIN_DIR 'xx-docs\THIRD-PARTY-NOTICES.txt'))) { throw 'Notices missing.' }
-    if (!(Test-Path -LiteralPath (Join-Path $env:XX_TEST_TOOLS 'ffplay.exe'))) { throw 'Audio tools missing.' }
 
     # The documented bootstrap executes script text. Check repeat installs in that form.
     $installText = Get-Content -Raw -LiteralPath $installer
@@ -82,7 +60,7 @@ exit /b 0
     }
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $installedHash) { throw 'Existing executable changed after verification failed.' }
     if ([Environment]::GetEnvironmentVariable('Path', 'User') -cne $userPath) { throw 'Explicit install directory modified user PATH.' }
-    Write-Host 'Installer replacement, voice provisioning, rerun and checksum rejection passed.'
+    Write-Host 'Installer replacement, rerun and checksum rejection passed.'
 } finally {
     $env:Path = $oldPath
     $env:XX_BIN_DIR = $oldBin

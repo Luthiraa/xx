@@ -226,6 +226,8 @@ pub async fn controls(
     let mut microphone: Option<Microphone> = None;
     let mut speaker: Option<Speaker> = None;
     let mut opening = None;
+    let mut opening_speaker = None;
+    let format = local.outgoing.format;
     loop {
         let event = tokio::select! {
             event = input.session_event() => event?,
@@ -239,9 +241,12 @@ pub async fn controls(
                         display.save(who, &s);
                         if !display.chat { display.unread = display.unread.saturating_add(1); }
                     }
-                    Message::Mic(live) => display.peer_mic = live,
+                    Message::Mic(live) => {
+                        display.peer_mic = live;
+                        if let Some(device) = &mut speaker { device.reset(); }
+                    }
                     Message::Voice(samples) => {
-                        let Some(device) = &speaker else { continue; };
+                        let Some(device) = &mut speaker else { continue; };
                         if let Err(e) = device.play(samples) {
                             speaker = None;
                             display.speaker = false;
@@ -263,6 +268,16 @@ pub async fn controls(
                         }
                     }
                     Err(e) => { display.mic = "off"; display.error(e); }
+                }
+                display.refresh()?;
+                continue;
+            }
+            device = async { opening_speaker.as_mut().unwrap().await }, if opening_speaker.is_some() => {
+                opening_speaker = None;
+                let mut display = screen.borrow_mut();
+                match device {
+                    Ok(device) => speaker = Some(device),
+                    Err(e) => { display.speaker = false; display.error(e); }
                 }
                 display.refresh()?;
                 continue;
@@ -373,20 +388,17 @@ pub async fn controls(
                             display.mic = "off";
                         } else {
                             display.mic = "opening";
-                            opening = Some(Box::pin(Microphone::open()));
+                            opening = Some(Box::pin(Microphone::open(format)));
                         }
                     }
                     KeyCode::Function(3) | KeyCode::Char('s')
                         if enabled && toggle && !matches!(display.role, Role::Demo) =>
                     {
                         display.notice.clear();
-                        if speaker.take().is_none() {
-                            match Speaker::open() {
-                                Ok(device) => speaker = Some(device),
-                                Err(e) => display.error(e),
-                            }
+                        if opening_speaker.take().is_none() && speaker.take().is_none() {
+                            opening_speaker = Some(Box::pin(Speaker::open(format)));
                         }
-                        display.speaker = speaker.is_some();
+                        display.speaker = opening_speaker.is_some();
                     }
                     _ => continue,
                 }

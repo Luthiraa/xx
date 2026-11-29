@@ -1,5 +1,5 @@
 #!/bin/sh
-# Exercise a release install with a private-download fixture and existing media tools.
+# Exercise a release install with a private-download fixture and Wayland capture tools.
 set -eu
 archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 root=$(mktemp -d)
@@ -25,7 +25,7 @@ done
 cp "$XX_FIXTURE/"* "$dest/"
 MOCK
 chmod +x "$root/tools/gh"
-for app in ffmpeg ffplay gst-inspect-1.0 gst-launch-1.0; do ln -s /usr/bin/true "$root/tools/$app"; done
+for app in gst-inspect-1.0 gst-launch-1.0; do ln -s /usr/bin/true "$root/tools/$app"; done
 export XX_FIXTURE="$root/assets" XX_BIN_DIR="$root/bin" XX_DATA_DIR="$root/data"
 export PATH="$root/tools:$XX_BIN_DIR:$PATH"
 sh scripts/install.sh

@@ -204,8 +204,8 @@ async fn direct_chat_authenticates_and_stays_live_without_a_screen() -> Result<(
     );
     let (mut one, host_wire) = comms::chat_channels();
     let (mut two, client_wire) = comms::chat_channels();
-    let host_task = tokio::spawn(comms::chat(sender, host_wire));
-    let client_task = tokio::spawn(comms::chat(client, client_wire));
+    let host_task = tokio::spawn(comms::chat(sender.into(), host_wire));
+    let client_task = tokio::spawn(comms::chat(client.into(), client_wire));
     // More than one inactivity deadline passes while the peers have nothing to say.
     time::sleep(stream::TIMEOUT * 3).await;
     for (out, dest) in [
@@ -217,6 +217,22 @@ async fn direct_chat_authenticates_and_stays_live_without_a_screen() -> Result<(
         assert_eq!(
             timeout(Duration::from_secs(2), dest.recv()).await?,
             Some(comms::Message::Chat(text))
+        );
+    }
+    for (out, dest) in [
+        (&one.outgoing, &mut two.incoming),
+        (&two.outgoing, &mut one.incoming),
+    ] {
+        out.try_send(comms::Message::Mic(true))?;
+        assert_eq!(dest.recv().await, Some(comms::Message::Mic(true)));
+        let capture: Vec<u8> = (0..crate::voice::Format::Chat.bytes())
+            .map(|i| i as u8)
+            .collect();
+        out.try_send(comms::Message::Voice(capture.clone()))?;
+        assert_eq!(dest.recv().await, Some(comms::Message::Voice(capture)));
+        assert!(
+            out.try_send(comms::Message::Voice(vec![0; comms::VOICE_BYTES]))
+                .is_err()
         );
     }
     client_task.abort();

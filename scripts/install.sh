@@ -5,7 +5,9 @@ set -eu
 fail() { printf 'xx installer: %s\n' "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
-voice_tools() { have ffmpeg && have ffplay; }
+audio_library() {
+    ! ldd "$tmp/xx" 2>/dev/null | grep -q 'libasound.so.2 => not found'
+}
 capture_tools() {
     have gst-launch-1.0 && have gst-inspect-1.0 || return 1
     for plugin in pipewiresrc queue videorate videoconvert videoscale pnmenc fdsink; do
@@ -13,44 +15,30 @@ capture_tools() {
     done
 }
 
-mac_dependencies() {
-    voice_tools && return 0
-    for prefix in /opt/homebrew /usr/local; do
-        if [ -x "$prefix/bin/brew" ]; then PATH="$prefix/bin:$PATH"; break; fi
-    done
-    voice_tools && return 0
-    if ! have brew; then
-        printf '%s\n' 'Installing Homebrew to provide ffmpeg and ffplay.'
-        curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh -o "$tmp/homebrew.sh"
-        /bin/bash "$tmp/homebrew.sh" </dev/tty
-        case "$platform" in macos-arm64) PATH="/opt/homebrew/bin:$PATH";; *) PATH="/usr/local/bin:$PATH";; esac
-    fi
-    brew install ffmpeg
-    voice_tools || fail "the FFmpeg package must provide both ffmpeg and ffplay"
-}
-
 linux_dependencies() {
-    voice_tools && capture_tools && return 0
+    audio_library && capture_tools && return 0
     if have apt-get; then
         set --
-        voice_tools || set -- "$@" ffmpeg
-        capture_tools || set -- "$@" gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-bad xdg-desktop-portal
         as_root apt-get update
+        if ! audio_library; then
+            if apt-cache show libasound2t64 >/dev/null 2>&1; then set -- "$@" libasound2t64; else set -- "$@" libasound2; fi
+        fi
+        capture_tools || set -- "$@" gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-bad xdg-desktop-portal
         as_root apt-get install -y "$@"
     elif have dnf; then
         set --
-        voice_tools || set -- "$@" ffmpeg-free
+        audio_library || set -- "$@" alsa-lib
         capture_tools || set -- "$@" gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-bad-free pipewire-gstreamer xdg-desktop-portal
         as_root dnf install -y "$@"
     elif have pacman; then
         set --
-        voice_tools || set -- "$@" ffmpeg
+        audio_library || set -- "$@" alsa-lib
         capture_tools || set -- "$@" gstreamer gst-plugins-base gst-plugins-bad gst-plugin-pipewire xdg-desktop-portal
         as_root pacman -S --needed --noconfirm "$@"
     else
-        fail "install ffmpeg, ffplay and the GStreamer PipeWire/base/bad plug-ins with your distribution's package manager, then rerun"
+        fail "install libasound.so.2 and the GStreamer PipeWire/base/bad plug-ins with your distribution's package manager, then rerun"
     fi
-    voice_tools && capture_tools || fail "the FFmpeg tools or GStreamer capture plug-ins are still unavailable"
+    audio_library && capture_tools || fail "the ALSA library or GStreamer capture plug-ins are still unavailable"
 }
 
 main() {
@@ -77,19 +65,10 @@ main() {
     if have sha256sum; then digest=$(sha256sum "$tmp/$archive"); else digest=$(shasum -a 256 "$tmp/$archive"); fi
     [ "${digest%% *}" = "$expected" ] || fail "SHA-256 verification failed for $archive"
     tar -xzf "$tmp/$archive" -C "$tmp" xx README.md docs/GUIDE.md THIRD-PARTY-NOTICES.txt
+    case "$platform" in linux-*) linux_dependencies;; esac
     [ "$("$tmp/xx" --version)" = "xx ${tag#v}" ] || fail "this executable could not run on this OS"
 
-    original_path=$PATH
-    case "$platform" in macos-*) mac_dependencies;; linux-*) linux_dependencies;; esac
     mkdir -p "$binary_dir" "$data_dir/docs"
-    # A newly installed Homebrew may not be on this user's shell path yet.
-    if [ "$original_path" != "$PATH" ]; then
-        for tool in ffmpeg ffplay; do
-            if ! (PATH=$original_path; have "$tool") && [ ! -e "$binary_dir/$tool" ]; then
-                ln -s "$(command -v "$tool")" "$binary_dir/$tool"
-            fi
-        done
-    fi
     install -m 644 "$tmp/README.md" "$tmp/THIRD-PARTY-NOTICES.txt" "$data_dir/"
     install -m 644 "$tmp/docs/GUIDE.md" "$data_dir/docs/"
     staged=$(mktemp "$binary_dir/.xx.XXXXXXXX")

@@ -12,6 +12,8 @@ include = ["Cargo.toml", "Cargo.lock", "build.rs", "Info.plist", "src/**", "test
 anyhow = "1"
 base64 = "0.22"
 clap = { version = "4", features = ["derive"] }
+cpal = "0.16"
+speexdsp-resampler = "0.1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 png = "0.18"
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }

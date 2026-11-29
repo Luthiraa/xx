@@ -1,4 +1,5 @@
 use crate::stream::{TIMEOUT, read_bytes, write_bytes};
+use crate::voice::Format;
 use anyhow::{Result, bail, ensure};
 use std::time::{Duration, Instant};
 use tokio::{
@@ -8,9 +9,9 @@ use tokio::{
 };
 
 pub const MAX_CHAT_BYTES: usize = 2048;
-// 20 ms of little-endian signed 16-bit mono PCM at 16 kHz.
-pub const VOICE_BYTES: usize = 640;
-const MAX_AUDIO_AGE: Duration = Duration::from_millis(160);
+#[cfg(test)]
+pub const VOICE_BYTES: usize = Format::Screen.bytes();
+const MAX_AUDIO_AGE: Duration = Duration::from_millis(80);
 const HEADER: usize = 3;
 const PACKET: usize = 16 * 1024;
 const SCREEN: u8 = 0;
@@ -42,6 +43,7 @@ struct Microphone {
 }
 
 pub struct Outgoing {
+    pub format: Format,
     chat: mpsc::Sender<String>,
     voice: mpsc::Sender<(u64, Instant, Vec<u8>)>,
     mic: watch::Sender<Microphone>,
@@ -60,7 +62,7 @@ impl Outgoing {
                 Ok(())
             }
             Message::Voice(samples) => {
-                ensure!(samples.len() == VOICE_BYTES, "invalid voice block");
+                ensure!(samples.len() == self.format.bytes(), "invalid voice block");
                 self.queue_audio(|| samples)
             }
             Message::Chat(text) => {
@@ -125,12 +127,17 @@ pub struct Wire {
     pub(crate) redraw: watch::Receiver<()>,
 }
 
-fn queue() -> (Outgoing, Incoming) {
+fn queue(format: Format) -> (Outgoing, Incoming) {
     let (chat, messages) = mpsc::channel(32);
     let (voice, samples) = mpsc::channel(4);
     let (mic, state) = watch::channel(Microphone::default());
     (
-        Outgoing { chat, voice, mic },
+        Outgoing {
+            format,
+            chat,
+            voice,
+            mic,
+        },
         Incoming {
             chat: messages,
             voice: samples,
@@ -140,8 +147,12 @@ fn queue() -> (Outgoing, Incoming) {
 }
 
 pub fn channels() -> (Local, Wire) {
-    let (outgoing, from_local) = queue();
-    let (to_local, incoming) = queue();
+    channels_for(Format::Screen)
+}
+
+fn channels_for(format: Format) -> (Local, Wire) {
+    let (outgoing, from_local) = queue(format);
+    let (to_local, incoming) = queue(format);
     let (redraw, redraws) = watch::channel(());
     (
         Local {
@@ -158,10 +169,13 @@ pub fn channels() -> (Local, Wire) {
 }
 
 pub fn chat_channels() -> (Local, Wire) {
-    channels()
+    channels_for(Format::Chat)
 }
 
-pub async fn chat(tls: impl AsyncRead + AsyncWrite + Unpin, wire: Wire) -> Result<()> {
+pub async fn chat<S: AsyncRead + AsyncWrite + Unpin>(
+    tls: tokio_rustls::TlsStream<S>,
+    wire: Wire,
+) -> Result<()> {
     multiplex(tls, None, wire).await
 }
 
@@ -202,7 +216,7 @@ async fn multiplex(
                     SCREEN => !chat_only && (1..=payload.len()).contains(&n),
                     KEEPALIVE => chat_only && n == 0,
                     CHAT => (1..=MAX_CHAT_BYTES).contains(&n),
-                    VOICE => n == VOICE_BYTES,
+                    VOICE => n == wire.incoming.format.bytes(),
                     MIC => n == 1,
                     _ => false,
                 },
@@ -270,7 +284,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_mute_cycle_discards_old_audio_even_when_updates_coalesce() -> Result<()> {
-        let (out, mut input) = queue();
+        let (out, mut input) = queue(Format::Screen);
         out.try_send(Message::Mic(true))?;
         assert_eq!(input.recv().await, Some(Message::Mic(true)));
         out.try_send(Message::Voice(vec![1; VOICE_BYTES]))?;
@@ -293,7 +307,7 @@ mod tests {
 
     #[tokio::test]
     async fn chat_and_mute_survive_a_full_voice_queue() -> Result<()> {
-        let (out, mut input) = queue();
+        let (out, mut input) = queue(Format::Screen);
         out.try_send(Message::Mic(true))?;
         assert_eq!(input.recv().await, Some(Message::Mic(true)));
         for _ in 0..100 {

@@ -13,24 +13,6 @@
         throw 'Install GitHub CLI and sign in with gh auth login to access the private xx release.'
     }
 
-    function Import-PackagePaths {
-        # WinGet can add either its links directory or the unpacked FFmpeg bin directory.
-        $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-        $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-        $links = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Links'
-        foreach ($directory in ("$userPath;$machinePath;$links" -split ';')) {
-            $directory = [Environment]::ExpandEnvironmentVariables($directory)
-            if ($directory -and ($env:Path -split ';') -notcontains $directory -and (Test-Path -LiteralPath $directory -PathType Container)) {
-                $env:Path += ";$directory"
-            }
-        }
-    }
-
-    function Test-VoiceTools {
-        (Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue) -and
-            (Get-Command ffplay.exe -CommandType Application -ErrorAction SilentlyContinue)
-    }
-
     $bin = if ($env:XX_BIN_DIR) {
         [IO.Path]::GetFullPath($env:XX_BIN_DIR)
     } else {
@@ -58,20 +40,6 @@
         $identity = & $binary --version
         if ($LASTEXITCODE -ne 0 -or $identity -ne "xx $version") {
             throw "The verified executable could not run as xx $version. Check that Windows and its x64 Visual C++ runtime are up to date."
-        }
-
-        Import-PackagePaths
-        if (!(Test-VoiceTools)) {
-            $winget = Get-Command winget -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (!$winget) {
-                throw 'Install App Installer (WinGet), or put ffmpeg.exe and ffplay.exe on PATH, then rerun.'
-            }
-            & $winget.Source install --exact --id Gyan.FFmpeg --source winget --scope user --silent --accept-package-agreements --accept-source-agreements
-            $result = $LASTEXITCODE
-            Import-PackagePaths
-            if (!(Test-VoiceTools)) {
-                throw "WinGet exit code $result. The voice tools ffmpeg.exe and ffplay.exe must both be on PATH."
-            }
         }
 
         $null = [IO.Directory]::CreateDirectory($bin)
