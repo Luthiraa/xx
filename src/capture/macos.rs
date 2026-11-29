@@ -124,6 +124,37 @@ define_class!(
     }
 );
 
+impl ScreenOutput {
+    fn new(state: OutputState) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(state);
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn stream(
+        &self,
+        filter: &SCContentFilter,
+        config: &SCStreamConfiguration,
+        queue: Option<&DispatchQueue>,
+    ) -> Result<Retained<SCStream>> {
+        unsafe {
+            let stream = SCStream::initWithFilter_configuration_delegate(
+                SCStream::alloc(),
+                filter,
+                config,
+                Some(ProtocolObject::from_ref(self)),
+            );
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(self),
+                    SCStreamOutputType::Screen,
+                    queue,
+                )
+                .map_err(|error| anyhow::anyhow!("{}", error.localizedDescription()))?;
+            Ok(stream)
+        }
+    }
+}
+
 fn complete(sample: &CMSampleBuffer) -> bool {
     unsafe {
         if !sample.is_valid() {
@@ -231,26 +262,13 @@ fn capture(window: &SCWindow, fps: u32, edge: usize, app: &NSApplication) -> Res
                 }
             }
         })?;
-    let this = ScreenOutput::alloc().set_ivars(OutputState {
+    let output = ScreenOutput::new(OutputState {
         latest,
         writer: writer.thread().clone(),
     });
-    let output: Retained<ScreenOutput> = unsafe { msg_send![super(this), init] };
     let queue = DispatchQueue::new("xx.capture", DispatchQueueAttr::SERIAL);
+    let stream = output.stream(&filter, &config, Some(&queue))?;
     unsafe {
-        let stream = SCStream::initWithFilter_configuration_delegate(
-            SCStream::alloc(),
-            &filter,
-            &config,
-            Some(ProtocolObject::from_ref(&*output)),
-        );
-        stream
-            .addStreamOutput_type_sampleHandlerQueue_error(
-                ProtocolObject::from_ref(&*output),
-                SCStreamOutputType::Screen,
-                Some(&queue),
-            )
-            .map_err(|error| anyhow::anyhow!("{}", error.localizedDescription()))?;
         let started = RcBlock::new(|error: *mut NSError| {
             if let Some(error) = error.as_ref() {
                 fail(error.localizedDescription());
@@ -266,15 +284,7 @@ fn capture(window: &SCWindow, fps: u32, edge: usize, app: &NSApplication) -> Res
 pub fn native(args: &[String]) -> Result<()> {
     let selection = match args {
         [action] if action == "list" => None,
-        [id, fps, edge] => {
-            let (id, fps, edge) = (id.parse::<u32>()?, parse_fps(fps)?, edge.parse::<usize>()?);
-            ensure!(
-                id != 0 && (64..=MAX).contains(&edge),
-                "invalid capture arguments"
-            );
-            Some((id, fps, edge))
-        }
-        _ => bail!("invalid capture request"),
+        _ => Some(capture_args(args)?),
     };
     let main = MainThreadMarker::new().context("capture must start on the main thread")?;
     ensure!(
@@ -307,11 +317,10 @@ pub fn native(args: &[String]) -> Result<()> {
                     .owningApplication()
                     .map(|a| a.applicationName().to_string())
                     .unwrap_or_else(|| "Window".into());
-                let title = window
-                    .title()
-                    .map(|s| s.to_string())
-                    .filter(|s| !s.is_empty())
-                    .map_or_else(|| app.clone(), |title| format!("{app}  ·  {title}"));
+                let title = match window.title() {
+                    Some(title) if title.length() > 0 => format!("{app}  ·  {title}"),
+                    _ => app,
+                };
                 Some((window.windowID().to_string(), title))
             })
             .collect();
@@ -323,11 +332,7 @@ pub fn native(args: &[String]) -> Result<()> {
 }
 
 pub async fn list() -> Result<Vec<(String, String)>> {
-    let out = helper()?
-        .args(["_capture", "list"])
-        .kill_on_drop(true)
-        .output()
-        .await?;
+    let out = helper()?.arg("list").kill_on_drop(true).output().await?;
     ensure!(
         out.status.success(),
         "{}",
@@ -344,30 +349,18 @@ mod tests {
     use std::ptr::NonNull;
 
     #[test]
-    fn screen_capture_kit_accepts_rust_output() {
+    fn screen_capture_kit_accepts_rust_output() -> Result<()> {
         let class = ScreenOutput::class();
         assert!(class.responds_to(sel!(stream:didOutputSampleBuffer:ofType:)));
         assert!(class.responds_to(sel!(stream:didStopWithError:)));
-        let this = ScreenOutput::alloc().set_ivars(OutputState {
+        let output = ScreenOutput::new(OutputState {
             latest: Arc::new(Mutex::new(None)),
             writer: thread::current(),
         });
         unsafe {
-            let output: Retained<ScreenOutput> = msg_send![super(this), init];
-            let stream = SCStream::initWithFilter_configuration_delegate(
-                SCStream::alloc(),
-                &SCContentFilter::new(),
-                &SCStreamConfiguration::new(),
-                Some(ProtocolObject::from_ref(&*output)),
-            );
-            stream
-                .addStreamOutput_type_sampleHandlerQueue_error(
-                    ProtocolObject::from_ref(&*output),
-                    SCStreamOutputType::Screen,
-                    None,
-                )
-                .unwrap();
+            output.stream(&SCContentFilter::new(), &SCStreamConfiguration::new(), None)?;
         }
+        Ok(())
     }
 
     #[test]

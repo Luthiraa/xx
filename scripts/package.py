@@ -9,6 +9,8 @@ import tarfile
 import tempfile
 import zipfile
 
+from third_party_notices import collect, host_target
+
 
 PLATFORMS = {
     "aarch64-apple-darwin": "macos-arm64",
@@ -24,30 +26,24 @@ def main():
     parser.add_argument("--output-dir", type=Path, default=Path("dist"))
     args = parser.parse_args()
 
-    rustc = subprocess.check_output(["rustc", "-vV"], text=True)
-    target = next(line[6:] for line in rustc.splitlines() if line.startswith("host: "))
+    target = host_target()
     if target not in PLATFORMS:
         parser.error(f"no release archive configured for {target}")
+    if os.environ.get("CARGO_BUILD_TARGET", target) != target:
+        parser.error("the packaged executable must run on this machine")
 
     windows = target == "x86_64-pc-windows-msvc"
     program = "xx.exe" if windows else "xx"
-    target_dir = Path(os.environ.get("CARGO_TARGET_DIR", "target"))
-    if os.environ.get("CARGO_BUILD_TARGET"):
-        if os.environ["CARGO_BUILD_TARGET"] != target:
-            parser.error("the packaged executable must run on this machine")
-        target_dir /= target
-    binary = target_dir / "release" / program
-    identity = subprocess.check_output([binary.resolve(), "--version"], text=True).strip()
-    name, version = identity.split()
-    if name != "xx":
-        parser.error(f"unexpected executable: {identity}")
-    filename = f"xx-{version}-{PLATFORMS[target]}" + (".zip" if windows else ".tar.gz")
-
     args.output_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=args.output_dir) as tmp:
         stage = Path(tmp)
         notices = stage / "THIRD-PARTY-NOTICES.txt"
-        subprocess.run([sys.executable, "scripts/third_party_notices.py", target, notices], check=True)
+        binary = collect(target, notices)
+        identity = subprocess.check_output([binary, "--version"], text=True).strip()
+        name, version = identity.split()
+        if name != "xx":
+            parser.error(f"unexpected executable: {identity}")
+        filename = f"xx-{version}-{PLATFORMS[target]}" + (".zip" if windows else ".tar.gz")
         members = [
             (binary, program),
             (Path("README.md"), "README.md"),
@@ -59,18 +55,16 @@ def main():
             with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
                 for path, member in members:
                     bundle.write(path, member)
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extract(program, stage)
         else:
             with tarfile.open(archive, "w:gz") as bundle:
                 for path, member in members:
                     bundle.add(path, arcname=member)
-
-        # Smoke-test the exact executable a user will unpack.
-        if windows:
-            with zipfile.ZipFile(archive) as bundle:
-                bundle.extract(program, stage)
-        else:
             with tarfile.open(archive) as bundle:
                 bundle.extract(program, stage)
+
+        # Smoke-test the exact executable a user will unpack.
         extracted = (stage / program).resolve()
         if subprocess.check_output([extracted, "--version"], text=True).strip() != identity:
             raise RuntimeError("archived executable reports a different version")

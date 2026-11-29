@@ -75,20 +75,7 @@ pub async fn list() -> Result<Vec<(String, String)>> {
 }
 
 pub fn native(args: &[String]) -> Result<()> {
-    let [id, fps, edge] = args else {
-        bail!("invalid X11 capture request")
-    };
-    let id = if let Some(hex) = id.strip_prefix("0x") {
-        u32::from_str_radix(hex, 16)?
-    } else {
-        id.parse()?
-    };
-    let fps = parse_fps(fps)?;
-    let edge = edge.parse::<usize>()?;
-    ensure!(
-        id != 0 && (64..=MAX).contains(&edge),
-        "invalid capture arguments"
-    );
+    let (id, fps, edge) = capture_args(args)?;
     let (c, screen) = x11rb::connect(None)?;
     let setup = c.setup();
     ensure!(

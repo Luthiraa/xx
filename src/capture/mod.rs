@@ -11,18 +11,10 @@ use tokio::{
     task::JoinHandle,
 };
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "macos")]
-mod macos;
-#[cfg(windows)]
-mod windows;
-#[cfg(target_os = "linux")]
-use linux as platform;
-#[cfg(target_os = "macos")]
-use macos as platform;
-#[cfg(windows)]
-use windows as platform;
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(target_os = "macos", path = "macos.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
+mod platform;
 
 #[cfg(target_os = "linux")]
 use platform::stream;
@@ -34,6 +26,28 @@ pub fn parse_fps(value: &str) -> Result<u32> {
     let fps = value.parse()?;
     ensure!((1..=240).contains(&fps), "fps must be between 1 and 240");
     Ok(fps)
+}
+
+#[cfg(windows)]
+type WindowId = usize; // HWND is pointer-sized.
+#[cfg(not(windows))]
+type WindowId = u32;
+
+fn capture_args(args: &[String]) -> Result<(WindowId, u32, usize)> {
+    let [id, fps, edge] = args else {
+        bail!("invalid capture request");
+    };
+    let id = match id.strip_prefix("0x") {
+        Some(hex) if cfg!(target_os = "linux") => WindowId::from_str_radix(hex, 16)?,
+        _ => id.parse()?,
+    };
+    let fps = parse_fps(fps)?;
+    let edge = edge.parse()?;
+    ensure!(
+        id != 0 && (64..=MAX).contains(&edge),
+        "invalid capture arguments"
+    );
+    Ok((id, fps, edge))
 }
 
 pub struct Capture {
@@ -50,13 +64,15 @@ pub fn start(id: String, fps: u32, edge: usize) -> Capture {
     let worker = tokio::spawn(stream(id, fps, edge, tx));
     Capture { frames, worker }
 }
-pub type Output = watch::Sender<Option<Arc<Frame>>>;
+type Output = watch::Sender<Option<Arc<Frame>>>;
 fn helper() -> Result<Command> {
-    Ok(Command::new(std::env::current_exe()?))
+    let mut cmd = Command::new(std::env::current_exe()?);
+    cmd.arg("_capture");
+    Ok(cmd)
 }
 async fn stream_native(id: String, fps: u32, edge: usize, out: Output) -> Result<()> {
     let mut cmd = helper()?;
-    cmd.args(["_capture", &id, &fps.to_string(), &edge.to_string()]);
+    cmd.args([id, fps.to_string(), edge.to_string()]);
     pump(cmd, out).await
 }
 async fn pump(mut cmd: Command, out: Output) -> Result<()> {
@@ -96,49 +112,47 @@ async fn pump(mut cmd: Command, out: Output) -> Result<()> {
     });
     let mut frame = Frame::default();
     let mut retired: Option<Arc<Frame>> = None;
-    loop {
-        match read_frame(&mut input, &mut frame).await {
-            Ok(()) => {
-                let previous = out.send_replace(Some(Arc::new(frame)));
-                // The encoder can still be reading the previous frame. Reuse its
-                // allocation one capture later if every reader has released it.
-                frame = retired.and_then(Arc::into_inner).unwrap_or_default();
-                retired = previous;
-            }
-            Err(e) => {
-                // Terminate malformed streams as well as sources that have closed.
-                let _ = child.start_kill();
-                let _ = child.wait().await;
-                let reason = log.await??;
-                if !reason.is_empty() {
-                    bail!("{reason}")
-                }
-                return Err(e.context("capture source closed"));
-            }
+    let error = loop {
+        if let Err(error) = read_frame(&mut input, &mut frame).await {
+            break error;
         }
-    }
+        let previous = out.send_replace(Some(Arc::new(frame)));
+        // The encoder may still hold the previous frame. Reuse it one frame later.
+        frame = retired.and_then(Arc::into_inner).unwrap_or_default();
+        retired = previous;
+    };
+    // Terminate malformed streams as well as sources that have closed.
+    let _ = child.start_kill();
+    let _ = child.wait().await;
+    let reason = log.await??;
+    ensure!(reason.is_empty(), "{reason}");
+    Err(error.context("capture source closed"))
 }
 async fn read_frame(r: &mut (impl AsyncRead + Unpin), frame: &mut Frame) -> Result<()> {
-    async fn token(r: &mut (impl AsyncRead + Unpin)) -> Result<String> {
-        let mut word = Vec::new();
+    async fn token<'a>(
+        r: &mut (impl AsyncRead + Unpin),
+        word: &'a mut [u8; 15],
+    ) -> Result<&'a str> {
+        let mut len = 0;
         loop {
             let b = r.read_u8().await?;
             if b.is_ascii_whitespace() {
-                if !word.is_empty() {
-                    break;
+                if len != 0 {
+                    return Ok(std::str::from_utf8(&word[..len])?);
                 }
             } else {
-                word.push(b);
-                ensure!(word.len() < 16, "invalid PPM header")
+                ensure!(len < word.len(), "invalid PPM header");
+                word[len] = b;
+                len += 1;
             }
         }
-        Ok(String::from_utf8(word)?)
     }
-    ensure!(token(r).await? == "P6", "invalid capture stream");
-    let w = token(r).await?.parse::<usize>()?;
-    let h = token(r).await?.parse::<usize>()?;
+    let mut word = [0; 15];
+    ensure!(token(r, &mut word).await? == "P6", "invalid capture stream");
+    let w = token(r, &mut word).await?.parse::<usize>()?;
+    let h = token(r, &mut word).await?.parse::<usize>()?;
     ensure!(
-        (1..=MAX).contains(&w) && (1..=MAX).contains(&h) && token(r).await? == "255",
+        (1..=MAX).contains(&w) && (1..=MAX).contains(&h) && token(r, &mut word).await? == "255",
         "invalid capture size or color depth"
     );
     frame.rgb.resize(w * h * 3, 0);

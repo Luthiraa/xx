@@ -79,8 +79,8 @@ impl Handler {
 }
 impl GraphicsCaptureApiHandler for Handler {
     type Flags = (usize, Option<Duration>);
-    type Error = std::io::Error;
-    fn new(ctx: CaptureContext<Self::Flags>) -> std::io::Result<Self> {
+    type Error = anyhow::Error;
+    fn new(ctx: CaptureContext<Self::Flags>) -> Result<Self> {
         Ok(Self {
             edge: ctx.flags.0,
             fallback_interval: ctx.flags.1,
@@ -91,11 +91,7 @@ impl GraphicsCaptureApiHandler for Handler {
             staging: None,
         })
     }
-    fn on_frame_arrived(
-        &mut self,
-        f: &mut WinFrame,
-        _: InternalCaptureControl,
-    ) -> std::io::Result<()> {
+    fn on_frame_arrived(&mut self, f: &mut WinFrame, _: InternalCaptureControl) -> Result<()> {
         if let Some(period) = self.fallback_interval {
             let now = Instant::now();
             let due = self.next_due.unwrap_or(now);
@@ -109,26 +105,15 @@ impl GraphicsCaptureApiHandler for Handler {
                 due + period
             });
         }
-        let size = self.read_pixels(f).map_err(std::io::Error::other)?;
-        write_ppm(size, &self.rgb).map_err(std::io::Error::other)
+        let size = self.read_pixels(f)?;
+        write_ppm(size, &self.rgb)
     }
-    fn on_closed(&mut self) -> std::io::Result<()> {
-        Err(std::io::Error::other("shared window closed"))
+    fn on_closed(&mut self) -> Result<()> {
+        bail!("shared window closed")
     }
 }
 pub fn native(args: &[String]) -> Result<()> {
-    let [id, fps, edge] = args else {
-        bail!("invalid capture request")
-    };
-    let (id, fps, edge) = (
-        id.parse::<usize>()?,
-        parse_fps(fps)?,
-        edge.parse::<usize>()?,
-    );
-    ensure!(
-        id != 0 && (64..=MAX).contains(&edge),
-        "invalid capture arguments"
-    );
+    let (id, fps, edge) = capture_args(args)?;
     let period = Duration::from_secs_f64(1. / f64::from(fps));
     let (capture_interval, fallback_interval) =
         if GraphicsCaptureApi::is_minimum_update_interval_supported()? {

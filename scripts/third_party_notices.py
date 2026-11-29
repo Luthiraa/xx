@@ -20,18 +20,27 @@ WORKSPACE_NOTICES = {
     "97c3bb9b2363c0b46ac1633858bf1054fd02a980": "dasp_sample.txt",
 }
 
+def host_target():
+    return subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
+
+
 def collect(target, output):
-    host = subprocess.check_output(["rustc", "-vV"], text=True).split("host: ")[1].splitlines()[0]
     build = ["cargo", "build", "--release", "--locked", "--offline", "--message-format=json"]
-    if target != host:
+    if target != host_target():
         build.extend(["--target", target])
     messages = subprocess.check_output(build, text=True).splitlines()
     crates = {}
+    binary = None
+    project = Path("Cargo.toml").resolve()
     for message in map(json.loads, messages):
         if message["reason"] == "compiler-artifact":
             manifest = Path(message["manifest_path"])
-            if manifest.resolve() != Path("Cargo.toml").resolve():
+            if manifest.resolve() != project:
                 crates[message["package_id"]] = manifest.parent
+            elif message.get("executable") and message["target"]["name"] == "xx":
+                binary = Path(message["executable"])
+    if binary is None:
+        raise ValueError("Cargo did not produce the xx executable")
 
     workspace_notices = {}
     with output.open("wb") as out:
@@ -54,6 +63,8 @@ def collect(target, output):
         for name, packages in sorted(workspace_notices.items()):
             out.write((f"\n=== {name} ===\n" + "\n".join(packages) + "\n\n").encode())
             out.write((Path(__file__).parent / "licenses" / name).read_bytes())
+
+    return binary
 
 
 if __name__ == "__main__":
