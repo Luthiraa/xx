@@ -1,0 +1,19 @@
+src/render.rs
+  s_fb10cd96446401::t_2944b837d68484 19-28,47,112
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6455f356e9519ff1c50c23ca574fb4364cfa1963",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
