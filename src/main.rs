@@ -15,7 +15,6 @@ use pixels::{Frame, Rect};
 use render::Mode;
 use std::{io::IsTerminal, sync::Arc, time::Duration};
 use tokio::{
-    io::AsyncWriteExt,
     net::{TcpListener, TcpStream},
     time::{self, Instant, timeout},
 };
@@ -67,14 +66,17 @@ struct Share {
     #[arg(long, default_value_t = capture::DEFAULT_FPS, value_parser = capture::parse_fps)]
     fps: u32,
     /// Maximum capture dimension in pixels.
-    #[arg(long,default_value_t=1920,value_parser=clap::value_parser!(u32).range(64..=2560))]
+    #[arg(long, default_value_t = DEFAULT_EDGE, value_parser = clap::value_parser!(u32).range(64..=2560))]
     edge: u32,
 }
+
+const DEFAULT_LISTEN: &str = "0.0.0.0:0";
+const DEFAULT_EDGE: u32 = 1920;
 
 #[derive(Args)]
 struct Listen {
     /// Direct TCP listener.
-    #[arg(long, default_value = "0.0.0.0:0")]
+    #[arg(long, default_value = DEFAULT_LISTEN)]
     listen: String,
     /// Address to put in the invitation, HOST or HOST:PORT.
     #[arg(long)]
@@ -91,15 +93,10 @@ async fn invite(
         .await
         .context("opening the direct TCP listener")?;
     let address = peer::advertised(listener.local_addr()?, network.advertise.as_deref())?;
-    let host = if chat {
-        Host::chat(address)?
+    let (host, title) = if chat {
+        (Host::chat(address)?, "Invite someone to chat")
     } else {
-        Host::new(address)?
-    };
-    let title = if chat {
-        "Invite someone to chat"
-    } else {
-        "Waiting for one viewer"
+        (Host::new(address)?, "Waiting for one viewer")
     };
     ui.page(title, &format!("  Send this invitation privately. The other person can join with xx join.\r\n\r\n{}\r\n\r\n  q  cancel", host.ticket.encode()))?;
     tokio::select! {
@@ -125,20 +122,22 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
         id
     } else {
         ui.page("Choose a terminal window", "  Loading windows…")?;
-        let windows = tokio::select! {res=capture::list()=>res?,res=input.quit()=>return res};
+        let mut windows = tokio::select! {
+            windows = capture::list() => windows?,
+            quit = input.quit() => return quit,
+        };
         if windows.first().is_some_and(|w| w.0 == "portal") {
             "portal".into()
         } else {
-            let labels = windows.iter().map(|w| w.1.clone()).collect::<Vec<_>>();
-            windows[ui
+            let labels: Vec<_> = windows.iter().map(|(_, title)| title.as_str()).collect();
+            let selected = ui
                 .choose(
                     input,
                     "Choose a source window (keep xx in a separate window)",
                     &labels,
                 )
-                .await?]
-                .0
-                .clone()
+                .await?;
+            windows.swap_remove(selected).0
         }
     };
     ui.page(
@@ -180,7 +179,7 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
     let enabled = peer::supports_comms(peer.get_ref().1.alpn_protocol());
     let (local, wire) = comms::channels();
     let screen = session::Screen::new(ui, session::Role::Sharing(&name), enabled)?;
-    let stream = stream::send_session(
+    let stream = stream::send(
         peer,
         frames,
         crop.map(|r| (r, bounds)),
@@ -203,7 +202,7 @@ async fn watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 
     let enabled = peer::supports_comms(peer.get_ref().1.alpn_protocol());
     let (local, wire) = comms::channels();
     let screen = session::Screen::new(ui, role, enabled)?;
-    let stream = stream::view_session(peer, wire, |frame, patch, status| {
+    let stream = stream::view(peer, wire, |frame, patch, status| {
         screen.borrow_mut().pixels(frame, patch, status)
     });
     tokio::select! {
@@ -229,7 +228,15 @@ async fn join(ui: &mut Ui, input: &mut Input, piped: Option<Invite>) -> Result<(
         "Connecting directly",
         &format!("  {}    q  cancel", invite.addr),
     )?;
-    let peer = tokio::select! {r=async{let raw=timeout(Duration::from_secs(8),TcpStream::connect(&invite.addr)).await??;raw.set_nodelay(true)?;peer::connect(&invite,raw).await}=>r.context("connecting to sender")?,r=input.quit()=>return r};
+    let connect = async {
+        let socket = timeout(Duration::from_secs(8), TcpStream::connect(&invite.addr)).await??;
+        socket.set_nodelay(true)?;
+        peer::connect(&invite, socket).await
+    };
+    let peer = tokio::select! {
+        result = connect => result.context("connecting to sender")?,
+        quit = input.quit() => return quit,
+    };
     if peer.get_ref().1.alpn_protocol() == Some(peer::CHAT_PROTOCOL) {
         chat_session(ui, input, peer.into()).await
     } else {
@@ -274,9 +281,7 @@ async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
     let (tx, frames) = tokio::sync::watch::channel(Some(Arc::new(wave_frame(&background, 0.))));
     let mut workers = tokio::task::JoinSet::new();
     workers.spawn(async move {
-        let mut peer = host.authenticate(a).await?;
-        peer.write_u8(1).await?;
-        peer.flush().await?;
+        let peer = host.accept_stream(a).await?;
         let (mut local, wire) = comms::channels();
         let echo = async {
             while let Some(message) = local.incoming.recv().await {
@@ -287,7 +292,7 @@ async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
             Ok(())
         };
         tokio::select! {
-            r = stream::send_session(peer, frames, None, fps, wire, |_| Ok(())) => r,
+            r = stream::send(peer, frames, None, fps, wire, |_| Ok(())) => r,
             r = echo => r,
         }
     });
@@ -344,18 +349,22 @@ async fn app(cli: Cli, piped: Option<Invite>) -> Result<()> {
             "Share a window",
             "Share a pane",
             "Local pixel preview",
-        ]
-        .map(String::from);
+        ];
+        let network = Listen {
+            listen: DEFAULT_LISTEN.into(),
+            advertise: None,
+        };
         match ui.choose(&mut input, "Chat and calls", &labels).await? {
-            0 => Cli::parse_from(["xx", "chat"]).cmd.unwrap(),
+            0 => Action::Chat(network),
             1 => Action::Join,
-            i @ 2..=3 => {
-                let mut args = vec!["xx", "share"];
-                if i == 3 {
-                    args.push("--pane")
-                }
-                Cli::parse_from(args).cmd.unwrap()
-            }
+            i @ 2..=3 => Action::Share(Share {
+                pane: i == 3,
+                crop: None,
+                window: None,
+                network,
+                fps: capture::DEFAULT_FPS,
+                edge: DEFAULT_EDGE,
+            }),
             _ => Action::Demo {
                 fps: capture::DEFAULT_FPS,
             },

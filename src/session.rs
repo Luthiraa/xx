@@ -1,6 +1,7 @@
 use crate::{
     comms::{self, Local, Message},
     pixels::{Frame, Patch},
+    render::Mode,
     ui::{Input, Ui},
     voice::{Microphone, Speaker},
 };
@@ -72,33 +73,40 @@ impl<'a> Screen<'a> {
             (_, Role::Demo) => "LOCAL PREVIEW",
         };
         self.title = format!(" xx   {name}   ·   TLS 1.3");
-        if self.notice.is_empty() {
-            if !self.chat && !self.stats.is_empty() {
-                self.title.push_str("   ");
-                self.title.push_str(&self.stats);
-            }
-        } else {
+        self.footer = match (self.chat, self.role, self.enabled) {
+            (true, Role::Chat, _) => " Enter send   Esc end".to_owned(),
+            (true, _, _) => " Enter send   Esc back".to_owned(),
+            (false, _, false) => " q Disconnect   Peer supports screen sharing only".to_owned(),
+            _ if self.unread == 0 => " c Chat".to_owned(),
+            _ => format!(" c Chat ({})", self.unread),
+        };
+        if !self.chat && matches!(self.role, Role::Viewer | Role::Demo) {
+            let renderer = match self.ui.renderer.mode {
+                Mode::Kitty => "Kitty",
+                Mode::Iterm => "iTerm2",
+                Mode::Sixel => "SIXEL",
+                Mode::Blocks => "Blocks",
+                Mode::Auto => "Auto",
+            };
             self.title.push_str("   ");
-            self.title.push_str(&self.notice);
+            self.title.push_str(renderer);
+            let zoom = if self.ui.zoomed() {
+                " z Fit   arrows Pan  "
+            } else {
+                " z Zoom  "
+            };
+            self.footer.insert_str(0, zoom);
+        }
+        let status = if self.notice.is_empty() && !self.chat {
+            &self.stats
+        } else {
+            &self.notice
+        };
+        if !status.is_empty() {
+            self.title.push_str("   ");
+            self.title.push_str(status);
         }
         let sound_state = if self.speaker { "on" } else { "off" };
-        self.footer = if self.chat {
-            let escape = if matches!(self.role, Role::Chat) {
-                "end"
-            } else {
-                "back"
-            };
-            format!(" Enter send   Esc {escape}")
-        } else if !self.enabled {
-            " q Disconnect   Peer supports screen sharing only".to_owned()
-        } else {
-            let count = if self.unread == 0 {
-                String::new()
-            } else {
-                format!(" ({})", self.unread)
-            };
-            format!(" c Chat{count}")
-        };
         if self.enabled && !matches!(self.role, Role::Demo) {
             let (mic, sound) = if self.chat { ("F2", "F3") } else { ("m", "s") };
             self.footer += &format!("   {mic} Mic {}   {sound} Sound {sound_state}", self.mic);
@@ -132,10 +140,11 @@ impl<'a> Screen<'a> {
                 }
             }
             self.scroll = self.scroll.min(lines.len().saturating_sub(rows));
-            let mut visible: Vec<_> = lines.into_iter().skip(self.scroll).take(rows).collect();
+            let end = (self.scroll + rows).min(lines.len());
+            let visible = &mut lines[self.scroll..end];
             visible.reverse();
             self.ui
-                .chat_panel(&visible, &self.title, &self.footer, &self.draft)
+                .chat_panel(visible, &self.title, &self.footer, &self.draft)
         } else if let Role::Sharing(name) = self.role {
             self.ui.session_panel(
                 &[
@@ -179,17 +188,50 @@ impl<'a> Screen<'a> {
         Ok(())
     }
 
-    fn save(&mut self, who: &'static str, text: &str) {
+    fn save(&mut self, who: &'static str, text: String) {
         if self.history.len() == 64 {
             self.history.pop_front();
         }
-        self.history.push_back((who, text.to_owned()));
+        self.history.push_back((who, text));
     }
 
     fn edit(&mut self, c: char) {
         if comms::chat_char(c) && self.draft.len() + c.len_utf8() <= comms::MAX_CHAT_BYTES {
             self.draft.push(c);
         }
+    }
+
+    // Typing only repaints the input line. In chat, letters like m and s are text.
+    fn edit_draft(&mut self, event: &Event) -> bool {
+        if !self.chat {
+            return false;
+        }
+        match event {
+            Event::Paste(text) => {
+                for c in text.chars() {
+                    self.edit(if c.is_whitespace() { ' ' } else { c });
+                    if self.draft.len() == comms::MAX_CHAT_BYTES {
+                        break;
+                    }
+                }
+            }
+            Event::Key(k) => match k.code {
+                KeyCode::Backspace => {
+                    self.draft.pop();
+                }
+                KeyCode::Char('u') if k.modifiers.contains(Modifiers::CONTROL) => {
+                    self.draft.clear()
+                }
+                KeyCode::Char(c)
+                    if !k.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) =>
+                {
+                    self.edit(c)
+                }
+                _ => return false,
+            },
+            _ => return false,
+        }
+        true
     }
 
     fn error(&mut self, e: anyhow::Error) {
@@ -228,99 +270,91 @@ pub async fn controls(
     let mut opening = None;
     let mut opening_speaker = None;
     let format = local.outgoing.format;
+    let role = screen.borrow().role;
+    let voice_enabled = enabled && !matches!(role, Role::Demo);
+    let viewer = matches!(role, Role::Viewer | Role::Demo);
+    enum Activity {
+        Terminal(Event),
+        Chat(String),
+        PeerMic(bool),
+        Microphone(Result<Microphone>),
+        SpeakerFailed(anyhow::Error),
+    }
     loop {
-        let event = tokio::select! {
-            event = input.session_event() => event?,
-            message = local.incoming.recv(), if inbox_open => {
-                // The transport owns the disconnect result and any protocol error.
-                let Some(message) = message else { inbox_open = false; continue; };
-                let mut display = screen.borrow_mut();
-                match message {
-                    Message::Chat(s) => {
-                        let who = if matches!(display.role, Role::Demo) { "Demo" } else { "Peer" };
-                        display.save(who, &s);
-                        if !display.chat { display.unread = display.unread.saturating_add(1); }
-                    }
-                    Message::Mic(live) => {
-                        display.peer_mic = live;
-                        if let Some(device) = &mut speaker { device.reset(); }
-                    }
-                    Message::Voice(samples) => {
-                        let Some(device) = &mut speaker else { continue; };
-                        if let Err(e) = device.play(samples) {
-                            speaker = None;
-                            display.speaker = false;
-                            display.error(e);
-                        } else { continue; }
+        let activity = tokio::select! {
+            event = input.session_event() => Activity::Terminal(event?),
+            message = local.incoming.recv(), if inbox_open => match message {
+                Some(Message::Chat(text)) => Activity::Chat(text),
+                Some(Message::Mic(live)) => Activity::PeerMic(live),
+                Some(Message::Voice(samples)) => {
+                    let Some(device) = &mut speaker else { continue; };
+                    match device.play(samples) {
+                        Ok(()) => continue,
+                        Err(error) => Activity::SpeakerFailed(error),
                     }
                 }
-                display.refresh()?;
-                continue;
-            }
-            device = async { opening.as_mut().unwrap().await }, if opening.is_some() => {
+                // Let the transport report the reason for a disconnect.
+                None => { inbox_open = false; continue; }
+            },
+            mic = async { opening.as_mut().unwrap().await }, if opening.is_some() => {
                 opening = None;
-                let mut display = screen.borrow_mut();
-                match device {
-                    Ok(mic) => {
-                        match local.outgoing.try_send(Message::Mic(true)) {
-                            Ok(()) => { microphone = Some(mic); display.mic = "LIVE"; }
-                            Err(e) => { display.mic = "off"; display.error(e); }
-                        }
-                    }
-                    Err(e) => { display.mic = "off"; display.error(e); }
-                }
-                display.refresh()?;
-                continue;
+                Activity::Microphone(match mic {
+                    Ok(device) => local.outgoing.try_send(Message::Mic(true)).map(|()| device),
+                    Err(error) => Err(error),
+                })
             }
             device = async { opening_speaker.as_mut().unwrap().await }, if opening_speaker.is_some() => {
                 opening_speaker = None;
-                let mut display = screen.borrow_mut();
                 match device {
-                    Ok(device) => speaker = Some(device),
-                    Err(e) => { display.speaker = false; display.error(e); }
+                    Ok(device) => { speaker = Some(device); continue; }
+                    Err(error) => Activity::SpeakerFailed(error),
                 }
-                display.refresh()?;
-                continue;
             }
-            error = async { speaker.as_mut().unwrap().stopped().await }, if speaker.is_some() => {
-                speaker = None;
-                let mut display = screen.borrow_mut();
-                display.speaker = false;
-                display.error(error);
-                display.refresh()?;
-                continue;
-            }
-            samples = async { microphone.as_mut().unwrap().next().await }, if microphone.is_some() => {
-                match samples {
-                    Ok(samples) => { local.outgoing.try_send(Message::Voice(samples))?; }
-                    Err(e) => {
-                        microphone = None;
-                        local.outgoing.try_send(Message::Mic(false))?;
-                        let mut display = screen.borrow_mut();
-                        display.mic = "off";
-                        display.error(e);
-                        display.refresh()?;
-                    }
+            error = async { speaker.as_mut().unwrap().stopped().await }, if speaker.is_some() => Activity::SpeakerFailed(error),
+            samples = async { microphone.as_mut().unwrap().next().await }, if microphone.is_some() => match samples {
+                Ok(samples) => { local.outgoing.try_send(Message::Voice(samples))?; continue; }
+                Err(error) => {
+                    local.outgoing.try_send(Message::Mic(false))?;
+                    Activity::Microphone(Err(error))
                 }
-                continue;
-            }
+            },
         };
-        let mut display = screen.borrow_mut();
-        let mut draft_changed = false;
-        match event {
-            Event::WindowResized(_) => {
+        let display = &mut *screen.borrow_mut();
+        match activity {
+            Activity::Chat(text) => {
+                let who = if matches!(role, Role::Demo) {
+                    "Demo"
+                } else {
+                    "Peer"
+                };
+                display.save(who, text);
+                if !display.chat {
+                    display.unread = display.unread.saturating_add(1);
+                }
+            }
+            Activity::PeerMic(live) => {
+                display.peer_mic = live;
+                if let Some(device) = &mut speaker {
+                    device.reset();
+                }
+            }
+            Activity::Microphone(Ok(mic)) => microphone = Some(mic),
+            Activity::Microphone(Err(error)) => {
+                microphone = None;
+                display.error(error);
+            }
+            Activity::SpeakerFailed(error) => {
+                speaker = None;
+                display.error(error);
+            }
+            Activity::Terminal(event) if display.edit_draft(&event) => {
+                display.ui.chat_input(&display.draft)?;
+                continue;
+            }
+            Activity::Terminal(Event::WindowResized(_)) => {
                 local.redraw.send_replace(());
             }
-            Event::Paste(text) if display.chat => {
-                draft_changed = true;
-                for c in text.chars() {
-                    display.edit(if c.is_whitespace() { ' ' } else { c });
-                    if display.draft.len() == comms::MAX_CHAT_BYTES {
-                        break;
-                    }
-                }
-            }
-            Event::Key(k) => {
+            Activity::Terminal(Event::Key(k)) => {
                 let toggle = k.kind == KeyEventKind::Press && k.modifiers.is_empty();
                 match k.code {
                     KeyCode::Escape if matches!(display.role, Role::Chat) => return Ok(()),
@@ -343,7 +377,7 @@ pub async fn controls(
                         if !text.is_empty() {
                             match local.outgoing.try_send(Message::Chat(text.clone())) {
                                 Ok(()) => {
-                                    display.save("You", &text);
+                                    display.save("You", text);
                                     display.draft.clear();
                                     display.notice.clear();
                                     display.scroll = 0;
@@ -351,10 +385,6 @@ pub async fn controls(
                                 Err(e) => display.error(e),
                             }
                         }
-                    }
-                    KeyCode::Backspace if display.chat => {
-                        display.draft.pop();
-                        draft_changed = true;
                     }
                     KeyCode::PageUp | KeyCode::PageDown if display.chat => {
                         let rows = usize::from(display.ui.size()?.rows.saturating_sub(3).max(1));
@@ -364,52 +394,42 @@ pub async fn controls(
                             display.scroll.saturating_sub(rows)
                         };
                     }
-                    KeyCode::Char('u')
-                        if display.chat && k.modifiers.contains(Modifiers::CONTROL) =>
-                    {
-                        display.draft.clear();
-                        draft_changed = true;
-                    }
-                    KeyCode::Char(c)
-                        if display.chat
-                            && !k.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) =>
-                    {
-                        display.edit(c);
-                        draft_changed = true;
-                    }
-                    KeyCode::Function(2) | KeyCode::Char('m')
-                        if enabled && toggle && !matches!(display.role, Role::Demo) =>
-                    {
+                    KeyCode::Function(2) | KeyCode::Char('m') if voice_enabled && toggle => {
                         display.notice.clear();
-                        if opening.take().is_some() {
-                            display.mic = "off";
-                        } else if microphone.take().is_some() {
+                        if microphone.take().is_some() {
                             local.outgoing.try_send(Message::Mic(false))?;
-                            display.mic = "off";
-                        } else {
-                            display.mic = "opening";
+                        } else if opening.take().is_none() {
                             opening = Some(Box::pin(Microphone::open(format)));
                         }
                     }
-                    KeyCode::Function(3) | KeyCode::Char('s')
-                        if enabled && toggle && !matches!(display.role, Role::Demo) =>
-                    {
+                    KeyCode::Function(3) | KeyCode::Char('s') if voice_enabled && toggle => {
                         display.notice.clear();
                         if opening_speaker.take().is_none() && speaker.take().is_none() {
                             opening_speaker = Some(Box::pin(Speaker::open(format)));
                         }
-                        display.speaker = opening_speaker.is_some();
+                    }
+                    code if viewer && !display.chat && k.modifiers.is_empty() => {
+                        match code {
+                            KeyCode::Char('z') if toggle => display.ui.toggle_zoom(),
+                            KeyCode::Left if display.ui.pan(-1, 0) => (),
+                            KeyCode::Right if display.ui.pan(1, 0) => (),
+                            KeyCode::Up if display.ui.pan(0, -1) => (),
+                            KeyCode::Down if display.ui.pan(0, 1) => (),
+                            _ => continue,
+                        }
+                        local.redraw.send_replace(());
                     }
                     _ => continue,
                 }
             }
             _ => continue,
         }
-        if draft_changed {
-            let display = &mut *display;
-            display.ui.chat_input(&display.draft)?;
-        } else {
-            display.refresh()?;
-        }
+        display.mic = match (&microphone, &opening) {
+            (Some(_), _) => "LIVE",
+            (_, Some(_)) => "opening",
+            _ => "off",
+        };
+        display.speaker = speaker.is_some() || opening_speaker.is_some();
+        display.refresh()?;
     }
 }

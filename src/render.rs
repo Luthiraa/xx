@@ -1,3 +1,5 @@
+mod blocks;
+mod sample;
 mod sixel;
 
 use crate::pixels::{Frame, Patch, Rect};
@@ -255,41 +257,29 @@ impl Renderer {
                 }
                 for &region in repaint {
                     let cells = dirty_cells(b, f, region);
-                    move_to(&mut self.buf, cells.x, cells.y)?;
-                    let area = Rect {
-                        x: cells.x * cw,
-                        y: cells.y * ch,
-                        w: cells.w * cw,
-                        h: cells.h * ch,
+                    // Windows Terminal commits each raster as RGB. Local palettes
+                    // keep one region's gradients from exhausting another's colors.
+                    let (tw, th) = if self.windows_sixel && known_cells {
+                        (48, 12)
+                    } else {
+                        (cells.w, cells.h)
                     };
-                    sixel::draw(&mut self.buf, f, b.w * cw, b.h * ch, area)?;
+                    for tile in cells.tiles(tw, th) {
+                        move_to(&mut self.buf, tile.x, tile.y)?;
+                        let area = Rect {
+                            x: tile.x * cw,
+                            y: tile.y * ch,
+                            w: tile.w * cw,
+                            h: tile.h * ch,
+                        };
+                        sixel::draw(&mut self.buf, f, b.w * cw, b.h * ch, area)?;
+                    }
                 }
             }
             Mode::Blocks | Mode::Auto => {
                 for &region in regions {
                     let cells = dirty_cells(b, f, region);
-                    for row in cells.y..cells.y + cells.h {
-                        move_to(&mut self.buf, cells.x, row)?;
-                        let (mut fg, mut bg) = (None, None);
-                        for col in cells.x..cells.x + cells.w {
-                            let x = (2 * col + 1) * f.w / (2 * b.w);
-                            let pixel = |half| {
-                                let y = (4 * row + 2 * half + 1) * f.h / (4 * b.h);
-                                let i = (y * f.w + x) * 3;
-                                &f.rgb[i..i + 3]
-                            };
-                            let (a, c) = (pixel(0usize), pixel(1usize));
-                            if fg != Some(a) {
-                                write!(self.buf, "\x1b[38;2;{};{};{}m", a[0], a[1], a[2])?;
-                                fg = Some(a)
-                            }
-                            if bg != Some(c) {
-                                write!(self.buf, "\x1b[48;2;{};{};{}m", c[0], c[1], c[2])?;
-                                bg = Some(c)
-                            }
-                            self.buf.extend_from_slice("▀".as_bytes())
-                        }
-                    }
+                    blocks::draw(&mut self.buf, f, b, cells)?;
                 }
                 self.buf.extend_from_slice(RESET.as_bytes())
             }
@@ -331,18 +321,7 @@ fn iterm(out: &mut Vec<u8>, f: &Frame, b: Rect, changed: Rect) -> Result<()> {
                 w: w * f.w / b.w,
                 h: h * f.h / b.h,
             };
-            let start = area.y * f.w * 3;
-            let rows = &f.rgb[start..start + area.h * f.w * 3];
-            let data = if area.w == f.w {
-                rows
-            } else {
-                rgb.clear();
-                rgb.reserve(area.w * area.h * 3);
-                for row in rows.chunks_exact(f.w * 3) {
-                    rgb.extend_from_slice(&row[area.x * 3..(area.x + area.w) * 3]);
-                }
-                &rgb
-            };
+            let data = f.region_pixels(area, &mut rgb);
             write!(out, "\x1b[{};{}H", b.y + y + 1, b.x + x + 1)?;
             write!(
                 out,
@@ -636,6 +615,45 @@ mod tests {
                 assert!(text.matches('▀').count() < 150);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn windows_sixel_places_independently_colored_tiles_on_cell_boundaries() -> Result<()> {
+        let mut renderer = Renderer::new(Mode::Sixel);
+        renderer.windows_sixel = true;
+        let size = renderer.window_size(WindowSize {
+            cols: 80,
+            rows: 26,
+            pixel_width: None,
+            pixel_height: None,
+        });
+        let f = Frame {
+            w: 800,
+            h: 480,
+            rgb: (0..800 * 480)
+                .flat_map(|i| match (i % 800 < 480, i / 800 < 240) {
+                    (true, true) => [255, 0, 0],
+                    (false, true) => [0, 255, 0],
+                    (true, false) => [0, 0, 255],
+                    (false, false) => [255; 3],
+                })
+                .collect(),
+        };
+        let mut out = Vec::new();
+        renderer.draw(&mut out, size, &f, None)?;
+        let s = std::str::from_utf8(&out)?;
+        for (row, col, w, color) in [
+            (2, 1, 480, "100;0;0"),
+            (2, 49, 320, "0;100;0"),
+            (14, 1, 480, "0;0;100"),
+            (14, 49, 320, "100;100;100"),
+        ] {
+            assert!(s.contains(&format!(
+                "\x1b[{row};{col}H\x1bP0;1;0q\"1;1;{w};240#0;2;{color}!{w}~"
+            )));
+        }
+        assert_eq!(s.matches("\x1bP").count(), 4);
         Ok(())
     }
 

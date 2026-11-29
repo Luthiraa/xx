@@ -1,7 +1,7 @@
 use crate::{
     peer::Invite,
     pixels::{Frame, Rect},
-    render::{CLEAR, MINT, Mode, RESET, Renderer, viewport},
+    render::{CLEAR, MINT, Mode, RESET, Renderer, cell, viewport},
 };
 use anyhow::{Context, Result, bail};
 use std::{io::Write, time::Duration};
@@ -12,21 +12,22 @@ use termina::{
 use tokio::sync::mpsc;
 use unicode_width::UnicodeWidthChar;
 
-fn fit_line(text: &str, columns: usize) -> (&str, usize) {
+fn fit_line(text: &str, columns: usize) -> &str {
     let mut used = 0;
     for (i, c) in text.char_indices() {
         let width = c.width().unwrap_or(0);
         if used + width > columns {
-            return (&text[..i], used);
+            return &text[..i];
         }
         used += width;
     }
-    (text, used)
+    text
 }
 
 pub struct Ui {
     term: PlatformTerminal,
     pub renderer: Renderer,
+    zoom: Option<Zoom>,
 }
 pub struct Input(mpsc::Receiver<Event>);
 const RESTORE: &str =
@@ -54,6 +55,7 @@ impl Ui {
         let mut ui = Self {
             term,
             renderer: Renderer::new(mode),
+            zoom: None,
         };
         ui.term.set_panic_hook(|out| {
             let _ = out.write_all(RESTORE.as_bytes());
@@ -90,6 +92,9 @@ impl Ui {
         Ok(())
     }
     pub fn clear_view(&mut self) -> Result<()> {
+        if let Some(zoom) = &mut self.zoom {
+            zoom.shown = None;
+        }
         self.renderer.clear(&mut self.term)?;
         write!(self.term, "\x1b[?25l")?;
         self.term.flush()?;
@@ -104,7 +109,7 @@ impl Ui {
             .take(s.rows.saturating_sub(2).into())
             .enumerate()
         {
-            let (line, _) = fit_line(line, usize::from(s.cols.saturating_sub(1)));
+            let line = fit_line(line, usize::from(s.cols.saturating_sub(1)));
             write!(self.term, "\x1b[{};1H{line}", row + 2)?;
         }
         self.bar(s, title, footer)?;
@@ -123,7 +128,7 @@ impl Ui {
         write!(self.term, "\x1b[?25l{CLEAR}")?;
         let cols = usize::from(s.cols.saturating_sub(1));
         if lines.is_empty() && s.rows >= 4 {
-            let hint = fit_line("  Connected. Type a message below.", cols).0;
+            let hint = fit_line("  Connected. Type a message below.", cols);
             write!(self.term, "\x1b[2;1H\x1b[2m{hint}{RESET}")?;
         }
         let start = usize::from(s.rows.saturating_sub(1)).saturating_sub(lines.len());
@@ -138,7 +143,7 @@ impl Ui {
                 self.term,
                 "\x1b[{};1H{color}{}{RESET}",
                 start + row,
-                fit_line(&line, cols).0
+                fit_line(&line, cols)
             )?;
         }
         self.bar(s, title, footer)?;
@@ -185,12 +190,37 @@ impl Ui {
         write!(
             self.term,
             "\x1b[1;1H\x1b[2K{MINT}{}{RESET}\x1b[{};1H\x1b[2K\x1b[2m{}{RESET}",
-            fit_line(title, cols).0,
+            fit_line(title, cols),
             s.rows,
-            fit_line(footer, cols).0
+            fit_line(footer, cols)
         )?;
         Ok(())
     }
+    pub fn zoomed(&self) -> bool {
+        self.zoom.is_some()
+    }
+
+    pub fn toggle_zoom(&mut self) {
+        self.zoom = if self.zoomed() {
+            None
+        } else {
+            Some(Zoom::default())
+        };
+    }
+
+    pub fn pan(&mut self, dx: i8, dy: i8) -> bool {
+        let Some(zoom) = &mut self.zoom else {
+            return false;
+        };
+        zoom.x = zoom
+            .x
+            .saturating_add_signed(isize::from(dx) * zoom.image.w.div_ceil(3) as isize);
+        zoom.y = zoom
+            .y
+            .saturating_add_signed(isize::from(dy) * zoom.image.h.div_ceil(3) as isize);
+        true
+    }
+
     pub fn view(
         &mut self,
         f: &Frame,
@@ -200,7 +230,19 @@ impl Ui {
         update: bool,
     ) -> Result<()> {
         let s = self.size()?;
-        let layout = self.renderer.draw(&mut self.term, s, f, p)?;
+        let layout = if let Some(zoom) = &mut self.zoom
+            && f.w > 0
+        {
+            match zoom.update(f, s, self.renderer.mode, p.map(|patch| patch.r)) {
+                Some(region) => {
+                    self.renderer
+                        .draw_region(&mut self.term, s, &zoom.image, region)?
+                }
+                None => self.renderer.draw(&mut self.term, s, &zoom.image, None)?,
+            }
+        } else {
+            self.renderer.draw(&mut self.term, s, f, p)?
+        };
         if layout || update {
             self.bar(s, title, footer)?
         }
@@ -211,7 +253,7 @@ impl Ui {
         &mut self,
         input: &mut Input,
         title: &str,
-        items: &[String],
+        items: &[impl AsRef<str>],
     ) -> Result<usize> {
         if items.is_empty() {
             bail!("no visible windows found")
@@ -224,6 +266,7 @@ impl Ui {
             let mut body = String::new();
             for (i, label) in items.iter().enumerate().skip(start).take(rows) {
                 let name: String = label
+                    .as_ref()
                     .chars()
                     .filter(|c| !c.is_control())
                     .take(s.cols.saturating_sub(6) as usize)
@@ -367,6 +410,78 @@ impl Ui {
     }
 }
 
+// Keep a crop of the decoded frame so a moving cursor only copies its dirty rows.
+#[derive(Default)]
+struct Zoom {
+    x: usize,
+    y: usize,
+    shown: Option<Rect>,
+    image: Frame,
+}
+
+impl Zoom {
+    fn update(
+        &mut self,
+        source: &Frame,
+        size: WindowSize,
+        mode: Mode,
+        damage: Option<Rect>,
+    ) -> Option<Rect> {
+        let (cw, ch) = cell(size);
+        let mut width = usize::from(size.cols.max(1)) * cw;
+        let mut height = usize::from(size.rows.saturating_sub(2).max(1)) * ch;
+        if mode == Mode::Blocks {
+            // Two quadrants on each axis. Respect the physical aspect of a text cell.
+            width = width * 2 / cw.max(ch);
+            height = height * 2 / cw.max(ch);
+        }
+        let w = width.clamp(1, source.w.div_ceil(2));
+        let h = height.clamp(1, source.h.div_ceil(2));
+        self.x = self.x.min(source.w - w);
+        self.y = self.y.min(source.h - h);
+        let area = Rect {
+            x: self.x,
+            y: self.y,
+            w,
+            h,
+        };
+        let dirty = if self.shown == Some(area) {
+            let change = damage?;
+            let x = change.x.max(area.x);
+            let y = change.y.max(area.y);
+            let right = (change.x + change.w).min(area.x + w);
+            let bottom = (change.y + change.h).min(area.y + h);
+            if right <= x || bottom <= y {
+                return None;
+            }
+            Rect {
+                x,
+                y,
+                w: right - x,
+                h: bottom - y,
+            }
+        } else {
+            self.image.w = w;
+            self.image.h = h;
+            self.image.rgb.resize(w * h * 3, 0);
+            self.shown = Some(area);
+            area
+        };
+        let local = Rect {
+            x: dirty.x - area.x,
+            y: dirty.y - area.y,
+            ..dirty
+        };
+        for row in 0..dirty.h {
+            let src = ((row + dirty.y) * source.w + dirty.x) * 3;
+            let dst = ((row + local.y) * w + local.x) * 3;
+            self.image.rgb[dst..dst + dirty.w * 3]
+                .copy_from_slice(&source.rgb[src..src + dirty.w * 3]);
+        }
+        Some(local)
+    }
+}
+
 #[derive(Default)]
 struct PaneSelection {
     anchor: Option<Rect>,
@@ -391,15 +506,7 @@ impl PaneSelection {
 
     fn area(&self) -> Option<Rect> {
         let first = self.anchor?;
-        let last = self.end.unwrap_or(first);
-        let x = first.x.min(last.x);
-        let y = first.y.min(last.y);
-        Some(Rect {
-            x,
-            y,
-            w: (first.x + first.w).max(last.x + last.w) - x,
-            h: (first.y + first.h).max(last.y + last.h) - y,
-        })
+        Some(first.union(self.end.unwrap_or(first)))
     }
 }
 
@@ -543,8 +650,56 @@ impl Input {
 }
 
 #[cfg(test)]
-mod pane_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_pans_and_repaints_only_visible_damage() -> Result<()> {
+        let mut source = Frame {
+            w: 12,
+            h: 8,
+            rgb: (0..96).flat_map(|i| [i; 3]).collect(),
+        };
+        let size = WindowSize {
+            cols: 20,
+            rows: 6,
+            pixel_width: None,
+            pixel_height: None,
+        };
+        let mut zoom = Zoom::default();
+        let view = Rect {
+            x: 0,
+            y: 0,
+            w: 6,
+            h: 4,
+        };
+        assert_eq!(zoom.update(&source, size, Mode::Sixel, None), Some(view));
+        assert_eq!(zoom.image.rgb, source.crop(view)?.rgb);
+        zoom.x = usize::MAX;
+        zoom.y = usize::MAX;
+        zoom.update(&source, size, Mode::Sixel, None);
+        let moved = Rect { x: 6, y: 4, ..view };
+        assert_eq!(zoom.image.rgb, source.crop(moved)?.rgb);
+        assert_eq!(zoom.update(&source, size, Mode::Sixel, Some(view)), None);
+        let crossing = Rect {
+            x: 5,
+            y: 3,
+            w: 2,
+            h: 2,
+        };
+        source.rgb[(4 * source.w + 6) * 3] = 255;
+        assert_eq!(
+            zoom.update(&source, size, Mode::Sixel, Some(crossing)),
+            Some(Rect {
+                x: 0,
+                y: 0,
+                w: 1,
+                h: 1
+            })
+        );
+        assert_eq!(zoom.image.rgb, source.crop(moved)?.rgb);
+        Ok(())
+    }
 
     #[test]
     fn opposite_corners_select_source_pixels_in_either_direction() {

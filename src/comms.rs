@@ -1,5 +1,5 @@
 use crate::stream::{TIMEOUT, read_bytes, write_bytes};
-use crate::voice::Format;
+use crate::voice::{Format, MAX_AUDIO_AGE};
 use anyhow::{Result, bail, ensure};
 use std::time::{Duration, Instant};
 use tokio::{
@@ -11,7 +11,6 @@ use tokio::{
 pub const MAX_CHAT_BYTES: usize = 2048;
 #[cfg(test)]
 pub const VOICE_BYTES: usize = Format::Screen.bytes();
-const MAX_AUDIO_AGE: Duration = Duration::from_millis(80);
 const HEADER: usize = 3;
 const PACKET: usize = 16 * 1024;
 const SCREEN: u8 = 0;
@@ -122,8 +121,8 @@ pub struct Local {
 }
 
 pub struct Wire {
-    outgoing: Incoming,
-    incoming: Outgoing,
+    from_ui: Incoming,
+    to_ui: Outgoing,
     pub(crate) redraw: watch::Receiver<()>,
 }
 
@@ -151,8 +150,8 @@ pub fn channels() -> (Local, Wire) {
 }
 
 fn channels_for(format: Format) -> (Local, Wire) {
-    let (outgoing, from_local) = queue(format);
-    let (to_local, incoming) = queue(format);
+    let (outgoing, from_ui) = queue(format);
+    let (to_ui, incoming) = queue(format);
     let (redraw, redraws) = watch::channel(());
     (
         Local {
@@ -161,8 +160,8 @@ fn channels_for(format: Format) -> (Local, Wire) {
             redraw,
         },
         Wire {
-            outgoing: from_local,
-            incoming: to_local,
+            from_ui,
+            to_ui,
             redraw: redraws,
         },
     )
@@ -216,29 +215,30 @@ async fn multiplex(
                     SCREEN => !chat_only && (1..=payload.len()).contains(&n),
                     KEEPALIVE => chat_only && n == 0,
                     CHAT => (1..=MAX_CHAT_BYTES).contains(&n),
-                    VOICE => n == wire.incoming.format.bytes(),
+                    VOICE => n == wire.to_ui.format.bytes(),
                     MIC => n == 1,
                     _ => false,
                 },
                 "invalid session record"
             );
-            read_bytes(&mut tls_read, &mut payload[..n]).await?;
+            let data = &mut payload[..n];
+            read_bytes(&mut tls_read, data).await?;
             match kind {
                 KEEPALIVE => (),
-                SCREEN => write_bytes(video_write.as_mut().unwrap(), &payload[..n]).await?,
+                SCREEN => write_bytes(video_write.as_mut().unwrap(), data).await?,
                 VOICE => {
-                    let _ = wire.incoming.queue_audio(|| payload[..n].to_vec());
+                    let _ = wire.to_ui.queue_audio(|| data.to_vec());
                 }
                 CHAT => {
-                    let text = std::str::from_utf8(&payload[..n])?;
+                    let text = std::str::from_utf8(data)?;
                     ensure!(valid_chat(text), "invalid chat message");
                     // A full inbox applies backpressure if a peer floods chat.
-                    let send = wire.incoming.chat.send(text.to_owned());
+                    let send = wire.to_ui.chat.send(text.to_owned());
                     let _ = timeout(TIMEOUT, send).await?;
                 }
                 MIC => {
-                    ensure!(payload[0] <= 1, "invalid microphone status");
-                    let _ = wire.incoming.try_send(Message::Mic(payload[0] == 1));
+                    ensure!(data[0] <= 1, "invalid microphone status");
+                    let _ = wire.to_ui.try_send(Message::Mic(data[0] == 1));
                 }
                 _ => unreachable!(),
             }
@@ -250,7 +250,7 @@ async fn multiplex(
         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let (kind, n) = tokio::select! {
-                Some(message) = wire.outgoing.recv() => {
+                Some(message) = wire.from_ui.recv() => {
                     let (kind, data): (u8, &[u8]) = match &message {
                         Message::Chat(text) => (CHAT, text.as_bytes()),
                         Message::Voice(samples) => (VOICE, samples),

@@ -19,6 +19,17 @@ pub struct Rect {
     pub h: usize,
 }
 impl Rect {
+    pub fn tiles(self, tile_w: usize, tile_h: usize) -> impl Iterator<Item = Rect> {
+        (0..self.h).step_by(tile_h).flat_map(move |y| {
+            (0..self.w).step_by(tile_w).map(move |x| Rect {
+                x: self.x + x,
+                y: self.y + y,
+                w: tile_w.min(self.w - x),
+                h: tile_h.min(self.h - y),
+            })
+        })
+    }
+
     pub fn union(self, other: Self) -> Self {
         let x = self.x.min(other.x);
         let y = self.y.min(other.y);
@@ -70,6 +81,21 @@ impl Frame {
     fn row(&self, y: usize, x: usize, w: usize) -> &[u8] {
         let i = (y * self.w + x) * 3;
         &self.rgb[i..i + w * 3]
+    }
+    // PNG and Zstandard both take a packed image. A full-width band is
+    // already contiguous; cropped tiles reuse the caller's packing buffer.
+    pub fn region_pixels<'a>(&'a self, area: Rect, packed: &'a mut Vec<u8>) -> &'a [u8] {
+        let bytes = area.w * area.h * 3;
+        if area.w == self.w {
+            let start = area.y * self.w * 3;
+            return &self.rgb[start..start + bytes];
+        }
+        packed.clear();
+        packed.reserve(bytes);
+        for y in area.y..area.y + area.h {
+            packed.extend_from_slice(self.row(y, area.x, area.w));
+        }
+        packed
     }
     #[cfg(test)]
     pub fn crop(&self, r: Rect) -> Result<Self> {
@@ -374,17 +400,6 @@ fn prefer_spatial(tiles: &[Rect], frame: &Frame, old: &Frame) -> bool {
     changed * 10 > samples && temporal * 2 > spatial * 3
 }
 
-fn tiles(r: Rect) -> impl Iterator<Item = Rect> {
-    (0..r.h).step_by(TILE_H).flat_map(move |y| {
-        (0..r.w).step_by(TILE_W).map(move |x| Rect {
-            x: r.x + x,
-            y: r.y + y,
-            w: TILE_W.min(r.w - x),
-            h: TILE_H.min(r.h - y),
-        })
-    })
-}
-
 fn temporally_correlated(frame: &Frame, previous: &Frame, r: Rect) -> bool {
     let mut similar = 0;
     let mut sampled = 0;
@@ -484,7 +499,7 @@ impl HdEncoder {
         } else if let Some(old) = previous.filter(|old| temporally_correlated(frame, old, area)) {
             patch.data.resize(tile_mask_len(area), 0);
             let mut changed = Vec::new();
-            for (i, tile) in tiles(area).enumerate() {
+            for (i, tile) in area.tiles(TILE_W, TILE_H).enumerate() {
                 let lines = tile.y..tile.y + tile.h;
                 if lines
                     .clone()
@@ -518,23 +533,15 @@ impl HdEncoder {
                     }
                 }
             }
-        } else if area.w == frame.w {
-            let start = area.y * frame.w * 3;
+        } else {
             patch.data = self
                 .compressor
-                .compress(&frame.rgb[start..start + area.w * area.h * 3])?;
+                .compress(frame.region_pixels(area, &mut self.rows))?;
             return Ok(());
-        } else {
-            for y in area.y..area.y + area.h {
-                self.rows.extend_from_slice(frame.row(y, area.x, area.w));
-            }
         }
-        let compressed = self.compressor.compress(&self.rows)?;
-        if patch.data.is_empty() {
-            patch.data = compressed;
-        } else {
-            patch.data.extend_from_slice(&compressed);
-        }
+        patch
+            .data
+            .extend_from_slice(&self.compressor.compress(&self.rows)?);
         Ok(())
     }
 }
@@ -659,7 +666,8 @@ pub struct Patch {
 impl Patch {
     pub fn changed_tiles(&self) -> Option<impl Iterator<Item = Rect> + '_> {
         self.tiles.map(|_| {
-            tiles(self.r)
+            self.r
+                .tiles(TILE_W, TILE_H)
                 .enumerate()
                 .filter_map(move |(i, r)| (self.data[i / 8] & (1 << (i % 8)) != 0).then_some(r))
         })

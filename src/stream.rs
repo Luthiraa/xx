@@ -134,7 +134,7 @@ impl FrameWindow {
 }
 
 #[derive(Default)]
-pub struct Stats {
+struct Stats {
     frames: u32,
     bytes: usize,
     size: (usize, usize),
@@ -145,7 +145,7 @@ impl Stats {
         self.bytes += p.data.len() + 16 + 2 * usize::from(p.shift != 0);
         self.size = (p.w, p.h)
     }
-    pub fn label(&mut self, elapsed: f64) -> String {
+    fn label(&mut self, elapsed: f64) -> String {
         let text = format!(
             "{} × {} px    {:.0} fps    {:.1} KiB/s",
             self.size.0,
@@ -158,18 +158,7 @@ impl Stats {
         text
     }
 }
-#[cfg(test)]
 pub async fn send<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-    io: tokio_rustls::server::TlsStream<S>,
-    frames: Frames,
-    selection: Option<(Rect, Rect)>,
-    fps: u32,
-    status: impl FnMut(String) -> Result<()>,
-) -> Result<()> {
-    send_session(io, frames, selection, fps, comms::channels().1, status).await
-}
-
-pub async fn send_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     io: tokio_rustls::server::TlsStream<S>,
     frames: Frames,
     selection: Option<(Rect, Rect)>,
@@ -253,15 +242,7 @@ async fn send_pixels(
         }
     }
 }
-#[cfg(test)]
 pub async fn view<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-    io: tokio_rustls::client::TlsStream<S>,
-    draw: impl FnMut(&Frame, Option<&Patch>, Option<String>) -> Result<()>,
-) -> Result<()> {
-    view_session(io, comms::channels().1, draw).await
-}
-
-pub async fn view_session<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     io: tokio_rustls::client::TlsStream<S>,
     wire: comms::Wire,
     draw: impl FnMut(&Frame, Option<&Patch>, Option<String>) -> Result<()>,

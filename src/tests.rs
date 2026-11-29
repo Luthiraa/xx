@@ -158,7 +158,7 @@ async fn pinned_identity_and_viewer_credential() -> Result<()> {
         bytes[i] = if bytes[i] == b'A' { b'B' } else { b'A' };
         let wrong = Invite::parse(&format!("{token}/{}", String::from_utf8(bytes)?))?;
         let (a, b) = duplex(65536);
-        let (server, client) = tokio::join!(host.authenticate(a), peer::connect(&wrong, b));
+        let (server, client) = tokio::join!(host.accept_stream(a), peer::connect(&wrong, b));
         assert!(server.is_err() && client.is_err());
     }
     Ok(())
@@ -184,15 +184,7 @@ fn piped_invitation_handles_windows_line_endings_and_rejects_extra_text() -> Res
 async fn direct_chat_authenticates_and_stays_live_without_a_screen() -> Result<()> {
     let host = Host::chat("127.0.0.1:4321".into())?;
     let (a, b) = duplex(4096);
-    let (sender, client) = tokio::join!(
-        async {
-            let mut tls = host.authenticate(a).await?;
-            tls.write_u8(1).await?;
-            tls.flush().await?;
-            Ok::<_, anyhow::Error>(tls)
-        },
-        peer::connect(&host.ticket, b)
-    );
+    let (sender, client) = tokio::join!(host.accept_stream(a), peer::connect(&host.ticket, b));
     let (sender, client) = (sender?, client?);
     assert_eq!(
         sender.get_ref().1.alpn_protocol(),
@@ -240,7 +232,7 @@ async fn direct_chat_authenticates_and_stays_live_without_a_screen() -> Result<(
     // A screen-only client cannot consume a chat session as a video stream.
     let (a, b) = duplex(4096);
     let (host_result, old_client) = tokio::join!(
-        host.authenticate(a),
+        host.accept_stream(a),
         peer::connect_with_protocols(&host.ticket, b, vec![peer::COMMS_PROTOCOL.to_vec()])
     );
     assert!(host_result.is_err() && old_client.is_err());
@@ -255,12 +247,7 @@ async fn connected_pair(
     let host = Host::new("127.0.0.1:4321".into())?;
     let (a, b) = duplex(128 * 1024);
     let (server, client) = tokio::join!(
-        async {
-            let mut io = host.authenticate(a).await?;
-            io.write_u8(1).await?;
-            io.flush().await?;
-            Ok::<_, anyhow::Error>(io)
-        },
+        host.accept_stream(a),
         peer::connect_with_protocols(&host.ticket, b, vec![protocol.to_vec()])
     );
     Ok((server?, client?))
@@ -285,14 +272,19 @@ async fn encrypted_crop_and_disconnect() -> Result<()> {
         let bounds = f.rect();
         let expected = [f.crop(crop)?, next.crop(crop)?];
         let (tx, rx) = channel::channel(Some(Arc::new(f)));
-        let server = tokio::spawn(stream::send(server, rx, Some((crop, bounds)), 60, |_| {
-            Ok(())
-        }));
+        let server = tokio::spawn(stream::send(
+            server,
+            rx,
+            Some((crop, bounds)),
+            60,
+            comms::channels().1,
+            |_| Ok(()),
+        ));
         let mut count = 0;
         let mut tx = Some(tx);
         let end = timeout(
             Duration::from_secs(2),
-            stream::view(client, |f, p, _| {
+            stream::view(client, comms::channels().1, |f, p, _| {
                 if let Some(p) = p {
                     ensure!(
                         f.rgb == expected[count].rgb,
@@ -327,7 +319,9 @@ async fn slow_viewer_skips_stale_frames() -> Result<()> {
     let f = wave(0.);
     let (tx, rx) = channel::channel(Some(Arc::new(f)));
     let (a, mut b) = connected_pair(peer::PIXEL_PROTOCOL).await?;
-    let server = tokio::spawn(stream::send(a, rx, None, 60, |_| Ok(())));
+    let server = tokio::spawn(stream::send(a, rx, None, 60, comms::channels().1, |_| {
+        Ok(())
+    }));
     let mut canvas = Frame::default();
     for i in 1..=2 {
         canvas.apply(&Patch::read(&mut b).await?.unwrap())?;
@@ -475,17 +469,12 @@ async fn encrypted_chat_and_voice_during_an_idle_share() -> Result<()> {
     let (mut host_ui, host_wire) = comms::channels();
     let (mut viewer_ui, viewer_wire) = comms::channels();
     let mut sender = tokio::task::JoinSet::new();
-    sender.spawn(stream::send_session(
-        server,
-        frames,
-        None,
-        120,
-        host_wire,
-        |_| Ok(()),
-    ));
+    sender.spawn(stream::send(server, frames, None, 120, host_wire, |_| {
+        Ok(())
+    }));
     let (paint, mut painted) = tokio::sync::mpsc::unbounded_channel();
     let mut viewer = tokio::task::JoinSet::new();
-    viewer.spawn(stream::view_session(client, viewer_wire, move |f, p, _| {
+    viewer.spawn(stream::view(client, viewer_wire, move |f, p, _| {
         ensure!(f.rgb == frame.rgb, "screen pixels changed");
         paint.send(p.is_some())?;
         Ok(())
@@ -536,7 +525,14 @@ async fn hd_cursor_latency() -> Result<()> {
     let frames = [Arc::new(off), Arc::new(on)];
     let (tx, rx) = channel::channel(Some(frames[0].clone()));
     let (server, client) = connected_pair(peer::COMMS_PROTOCOL).await?;
-    let sender = tokio::spawn(stream::send(server, rx, None, 120, |_| Ok(())));
+    let sender = tokio::spawn(stream::send(
+        server,
+        rx,
+        None,
+        120,
+        comms::channels().1,
+        |_| Ok(()),
+    ));
     let size = termina::WindowSize {
         cols: 192,
         rows: 56,
@@ -549,7 +545,7 @@ async fn hd_cursor_latency() -> Result<()> {
     let mut bytes = 0;
     let mut start = Instant::now();
     let mut index = 0;
-    let viewer = stream::view(client, |frame, patch, _| {
+    let viewer = stream::view(client, comms::channels().1, |frame, patch, _| {
         if patch.is_none() {
             return Ok(());
         }

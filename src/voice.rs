@@ -36,7 +36,7 @@ impl Format {
     }
 }
 
-const MAX_AGE: Duration = Duration::from_millis(80);
+pub(crate) const MAX_AUDIO_AGE: Duration = Duration::from_millis(80);
 
 struct Resampler {
     state: Option<speexdsp_resampler::State>,
@@ -81,18 +81,6 @@ impl Resampler {
     }
 }
 
-fn device_config(supported: &SupportedStreamConfig) -> Result<StreamConfig> {
-    let mut config = supported.config();
-    ensure!(
-        config.channels > 0 && config.sample_rate.0 > 0,
-        "invalid audio device format"
-    );
-    if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
-        config.buffer_size = BufferSize::Fixed((config.sample_rate.0 / 200).max(1).clamp(min, max));
-    }
-    Ok(config)
-}
-
 // Dispatch once when opening the device. Each callback works on native sample slices.
 macro_rules! native_stream {
     ($format:expr, $open:ident($($arg:expr),*)) => {
@@ -117,7 +105,14 @@ fn start_stream(
     supported: &SupportedStreamConfig,
     open: impl Fn(&StreamConfig) -> Result<Stream>,
 ) -> Result<Stream> {
-    let config = device_config(supported)?;
+    let mut config = supported.config();
+    ensure!(
+        config.channels > 0 && config.sample_rate.0 > 0,
+        "invalid audio device format"
+    );
+    if let SupportedBufferSize::Range { min, max } = *supported.buffer_size() {
+        config.buffer_size = BufferSize::Fixed((config.sample_rate.0 / 200).max(1).clamp(min, max));
+    }
     let stream = match open(&config) {
         Err(_) if config.buffer_size != BufferSize::Default => open(&supported.config())?,
         result => result?,
@@ -250,7 +245,8 @@ impl Microphone {
         let mut mic = device_thread(move |stop| {
             let device = input_device()?;
             let config = device.default_input_config()?;
-            let (tx, blocks) = mpsc::channel(format.rate() * 80 / 1000 / (format.bytes() / 2));
+            let buffered_samples = format.rate() * MAX_AUDIO_AGE.as_millis() as usize / 1000;
+            let (tx, blocks) = mpsc::channel(buffered_samples / (format.bytes() / 2));
             let (status, failure) = watch::channel(String::new());
             let stream = start_stream(&config, |c| {
                 native_stream!(
@@ -270,32 +266,33 @@ impl Microphone {
         })
         .await
         .context("opening microphone; check the input device and microphone permission")?;
-        let first = timeout(Duration::from_secs(5), mic.receive())
-            .await
-            .context("microphone returned no audio; check device and microphone permission")??;
-        mic.first = Some(first);
+        mic.first = Some(
+            timeout(Duration::from_secs(5), mic.receive())
+                .await
+                .context(
+                    "microphone returned no audio; check device and microphone permission",
+                )??,
+        );
         Ok(mic)
     }
 
     async fn receive(&mut self) -> Result<Captured> {
         loop {
-            tokio::select! {
-                biased;
-                _ = self.failure.changed() => bail!("microphone stopped: {}", self.failure.borrow().as_str()),
-                data = self.blocks.recv() => {
-                    let data = data.context("microphone stopped")?;
-                    if data.0.elapsed() < MAX_AGE { return Ok(data); }
-                }
+            let packet = match self.first.take() {
+                Some(packet) => packet,
+                None => tokio::select! {
+                    biased;
+                    _ = self.failure.changed() => bail!("microphone stopped: {}", self.failure.borrow().as_str()),
+                    packet = self.blocks.recv() => packet.context("microphone stopped")?,
+                },
+            };
+            if packet.0.elapsed() < MAX_AUDIO_AGE {
+                return Ok(packet);
             }
         }
     }
 
     pub async fn next(&mut self) -> Result<Vec<u8>> {
-        if let Some((when, block)) = self.first.take()
-            && when.elapsed() < MAX_AGE
-        {
-            return Ok(block);
-        }
         Ok(self.receive().await?.1)
     }
 }
@@ -324,13 +321,17 @@ impl Playback {
         self.primed = false;
     }
 
-    fn push(&mut self, samples: &[f32], now: Instant) {
+    fn discard_stale(&mut self, now: Instant) {
         if self
             .last
-            .is_some_and(|old| now.duration_since(old) >= MAX_AGE)
+            .is_some_and(|old| now.duration_since(old) >= MAX_AUDIO_AGE)
         {
             self.clear();
         }
+    }
+
+    fn push(&mut self, samples: &[f32], now: Instant) {
+        self.discard_stale(now);
         self.last = Some(now);
         let samples = &samples[samples.len().saturating_sub(self.limit)..];
         self.data
@@ -344,12 +345,7 @@ impl Playback {
         channels: usize,
         now: Instant,
     ) {
-        if self
-            .last
-            .is_some_and(|old| now.duration_since(old) >= MAX_AGE)
-        {
-            self.clear();
-        }
+        self.discard_stale(now);
         let needed = output.len().div_ceil(channels);
         if !self.primed && self.data.len() < needed.min(self.limit) {
             output.fill(T::EQUILIBRIUM);
@@ -457,7 +453,7 @@ mod mac_permission {
     use block2::RcBlock;
     use objc2::{class, msg_send, runtime::Bool};
     use objc2_foundation::NSString;
-    use std::sync::Mutex;
+    use tokio::sync::watch;
 
     #[link(name = "AVFoundation", kind = "framework")]
     unsafe extern "C" {
@@ -484,20 +480,18 @@ mod mac_permission {
                 "allow Microphone access for this terminal in System Settings → Privacy & Security → Microphone"
             ),
         }
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let tx = Mutex::new(Some(tx));
-        let completed = RcBlock::new(move |allowed: Bool| {
-            if let Some(tx) = tx.lock().unwrap().take() {
-                let _ = tx.send(allowed.as_bool());
-            }
+        let (reply, mut allowed) = watch::channel(false);
+        let completed = RcBlock::new(move |answer: Bool| {
+            reply.send_replace(answer.as_bool());
         });
         // AVFoundation copies the block if it calls back after this method returns.
         unsafe {
             let _: () = msg_send![class!(AVCaptureDevice), requestAccessForMediaType: AVMediaTypeAudio, completionHandler: &*completed];
         }
         drop(completed);
+        allowed.changed().await?;
         ensure!(
-            rx.await?,
+            *allowed.borrow(),
             "microphone access denied; allow this terminal in System Settings → Privacy & Security → Microphone"
         );
         Ok(())
@@ -565,11 +559,11 @@ mod tests {
         buffer.push(&[0.5; 65], now);
         assert_eq!(buffer.data.len(), 60);
         assert_eq!(buffer.data[0], 0.5);
-        buffer.fill(&mut stereo, 2, now + MAX_AGE);
+        buffer.fill(&mut stereo, 2, now + MAX_AUDIO_AGE);
         assert_eq!(stereo, [0; 20]);
-        buffer.push(&[0.5; 20], now + MAX_AGE);
+        buffer.push(&[0.5; 20], now + MAX_AUDIO_AGE);
         buffer.clear();
-        buffer.fill(&mut stereo, 2, now + MAX_AGE);
+        buffer.fill(&mut stereo, 2, now + MAX_AUDIO_AGE);
         assert_eq!(stereo, [0; 20]);
     }
 

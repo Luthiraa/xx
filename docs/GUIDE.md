@@ -50,6 +50,8 @@ cargo build --release --locked
 
 On the host, run `./target/release/xx chat` (PowerShell: `.\target\release\xx.exe chat`). On the second machine run the same executable with `join`, paste the host’s complete invitation, and press Enter. Using the executable path selects the version you just built even if an older xx is on your PATH.
 
+To try the latest viewer changes, run `cargo build --release --locked` in the checkout containing those changes. The zoom controls and updated screen rendering described below are available in that build. Only the viewer needs it.
+
 ## Run
 
 Run `xx` to open the menu. **Start a chat** is the first option.
@@ -68,7 +70,7 @@ Open a separate control terminal so the source window stays usable. You can also
 
 1. Run `xx share` on the sender and select the terminal window. For a pane, run `xx share --pane`. Drag across the pane or click two opposite corners in the preview. Press **Enter** or click **Share** to confirm the outlined area. Press **R** or click **Reset** to start over.
 2. Send the complete invitation beginning with `xx://` privately to the viewer. It grants access to one session. Leave the sender on **Waiting for one viewer**.
-3. Run `xx join` on the viewer, paste the invitation at the hidden prompt, and press Enter. Either side can press **q** or **Ctrl+C** to end the session.
+3. Run `xx join` on the viewer, paste the invitation at the hidden prompt, and press Enter. The viewer starts with the entire share in view. Press **z** to read a smaller area at higher detail, use the **arrow keys** to move around, and press **z** again to see the whole share. Either side can press **q** or **Ctrl+C** to end the session.
 
 `xx demo` runs both encrypted endpoints locally with an animated test image. Press **c** to try chat with a local echo. The demo uses no audio devices.
 
@@ -101,7 +103,9 @@ Messages, microphone status, audio, and optional screen data use the authenticat
 
 A pane is a fixed rectangle in the preview. Reselect it after rearranging splits or resizing the source window. To share a tab, keep it visible in the source window and run `xx` in another window. For exact bounds, use `xx share --window ID --crop X,Y,W,H`. `xx windows` lists IDs. Crop coordinates use capture pixels after scaling.
 
-Kitty renders changed areas of the image directly. iTerm2 and WezTerm receive inline PNG tiles for small changes. Tile edges align with both source pixels and terminal cells. Dense changes and window resizes redraw the whole image. In PowerShell, the terminal emulator determines graphics quality. A SIXEL-capable Windows Terminal renders an adaptive palette of up to 256 colors for each region. It redraws small changes at their original position and copies existing cells when the scroll aligns with the image grid. Other SIXEL viewers use the adaptive palette too. Other terminals use truecolor half-blocks at two samples per cell. Choose a renderer explicitly with `xx join --renderer kitty|iterm|sixel|blocks`. Run the viewer directly in its terminal emulator for full-resolution graphics.
+**Viewing from PowerShell.** Open a PowerShell tab in Windows Terminal 1.22 or later and run `xx demo`. Look for **SIXEL** in the header. This renders pixels inside the terminal. Make the window larger to fit more detail, or press **z** to read a particular part of a shared window. If the header says **Blocks**, the viewer is drawing with text characters. Start Windows Terminal with `wt` and run xx directly in that window. [Windows Terminal SIXEL support](https://devblogs.microsoft.com/commandline/windows-terminal-preview-1-22-release/)
+
+Windows Terminal uses up to 256 colors per image tile. When a shared window is too large to fit, the viewer averages each output pixel’s source area to keep thin strokes visible. Kitty can render changed image regions directly. iTerm2 and WezTerm receive inline PNG tiles. The block renderer uses four filtered samples per character and chooses a foreground, background and quadrant glyph to preserve edges. To select a renderer manually, use `xx join --renderer kitty|iterm|sixel|blocks`.
 
 ## Direct networking
 
@@ -122,13 +126,15 @@ The endpoints negotiate their pixel format inside the pinned TLS 1.3 connection.
 
 Capture keeps the newest unsent frame. The sender adjusts how many updates may await acknowledgements, up to 32. When large updates slow down, it gradually increases the limit again to avoid a burst of stale frames. The viewer can decrypt one update ahead while drawing.
 
-Native Kitty can move existing pixels during scrolling and apply corrections in the same terminal update. Truecolor half-blocks and SIXEL with known cell dimensions repaint the cells covering changed regions. Idle sessions exchange a heartbeat each second. A transfer may take longer than 12 seconds while bytes keep arriving. An uninterrupted 12-second stall ends the session.
+Native Kitty can move existing pixels during scrolling and apply corrections in the same terminal update. The block renderer and SIXEL with known cell dimensions repaint the cells covering changed regions. Windows Terminal can also copy existing cells when a scroll aligns with the image grid. Idle sessions exchange a heartbeat each second. A transfer may take longer than 12 seconds while bytes keep arriving. An uninterrupted 12-second stall ends the session.
 
 ### Chat input
 
 On an Apple Silicon Mac with a 120-column, 40-row pseudo-terminal and 20 pairs of messages in the transcript, v0.2.2 wrote a median of 3,119 bytes per keypress. With v0.3.0 the terminal received 64 bytes. Typing updates the composer line while the transcript stays in place. These figures measure terminal output over 32 keystrokes.
 
 ### Windows Terminal graphics
+
+For the updated viewer, a 1920 × 1080 code listing was reduced to 1280 × 720 in a 128-column, 38-row Windows Terminal layout. Against an area-averaged reference, mean squared RGB error in the decoded SIXEL image fell from 210.76 in v0.3.0 to 1.66. On Apple Silicon, median time to generate a full repaint rose from 3.16 ms to 8.52 ms. A cursor update took 18 µs, previously 13 µs. These are renderer measurements over 21 paired samples. Live Windows display latency depends on the terminal and device.
 
 The table compares release builds generating SIXEL on Apple Silicon for a 192 × 56 Windows Terminal grid. The source was a 1920 × 1080 terminal image. The previous build used its fallback cell dimensions when Windows returned no pixel size. The new build uses Windows Terminal’s SIXEL grid. Color error was measured on the decoded 1080p raster against its reference, on a scale of 0–255 per RGB channel.
 

@@ -5,6 +5,10 @@ const COLORS: usize = 256;
 const UNKNOWN: u16 = u16::MAX;
 
 fn key(rgb: &[u8; 3]) -> usize {
+    // Neutral shades can use all 101 intensities that SIXEL can represent.
+    if rgb[0] == rgb[1] && rgb[1] == rgb[2] {
+        return 32768 + (usize::from(rgb[0]) * 100 + 127) / 255;
+    }
     (usize::from(rgb[0] >> 3) << 10) | (usize::from(rgb[1] >> 3) << 5) | usize::from(rgb[2] >> 3)
 }
 
@@ -28,7 +32,7 @@ struct Palette {
 
 impl Palette {
     fn sample(pixels: &[[u8; 3]], xs: &[usize], ys: &[usize]) -> Self {
-        let mut lut = vec![UNKNOWN; 32 * 32 * 32];
+        let mut lut = vec![UNKNOWN; 32768 + 101];
         let mut bins: Vec<Bin> = Vec::new();
         let n = xs.len() * ys.len();
         let samples = n.min(4096);
@@ -129,6 +133,15 @@ fn run(out: &mut Vec<u8>, mask: u8, n: usize) -> Result<()> {
 }
 
 pub(super) fn draw(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect) -> Result<()> {
+    // Filtering uses absolute viewport coordinates so a partial redraw samples
+    // exactly the same source coverage as the corresponding full-frame pixels.
+    let scaled;
+    let (f, w, h, area) = if w < f.w || h < f.h {
+        scaled = super::sample::resize(f, w, h, area);
+        (&scaled, scaled.w, scaled.h, scaled.rect())
+    } else {
+        (f, w, h, area)
+    };
     write!(out, "\x1bP0;1;0q\"1;1;{};{}", area.w, area.h)?;
     let xs: Vec<_> = (area.x..area.x + area.w)
         .map(|x| (2 * x + 1) * f.w / (2 * w))
@@ -216,6 +229,21 @@ pub(super) fn draw(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grayscale_ramp_uses_each_available_sixel_intensity() {
+        let f = Frame {
+            w: 256,
+            h: 1,
+            rgb: (0..=255).flat_map(|v| [v; 3]).collect(),
+        };
+        let mut out = Vec::new();
+        draw(&mut out, &f, f.w, 1, f.rect()).unwrap();
+        let s = std::str::from_utf8(&out).unwrap();
+        for pct in 0..=100 {
+            assert!(s.contains(&format!(";2;{pct};{pct};{pct}")));
+        }
+    }
 
     #[test]
     fn preserves_nearby_theme_colors_and_a_rare_pixel() {

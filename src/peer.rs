@@ -231,25 +231,22 @@ impl Host {
             chat_only,
         })
     }
-    pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
+    pub async fn accept_stream<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         io: S,
     ) -> Result<server::TlsStream<S>> {
-        authenticate(self.tls.clone(), self.ticket.key, io, self.chat_only).await
+        let peer = authenticate(self.tls.clone(), self.ticket.key, io, self.chat_only).await?;
+        confirm(peer).await
     }
     pub async fn accept(&self, ln: TcpListener) -> Result<server::TlsStream<TcpStream>> {
         let mut candidates: JoinSet<Result<server::TlsStream<TcpStream>>> = JoinSet::new();
         loop {
             tokio::select! {
                 Some(result) = candidates.join_next(), if !candidates.is_empty() => {
-                    if let Ok(Ok(mut peer)) = result {
+                    if let Ok(Ok(peer)) = result {
                         drop(ln);
                         candidates.abort_all();
-                        timeout(HANDSHAKE, async {
-                            peer.write_u8(1).await?;
-                            peer.flush().await
-                        }).await??;
-                        return Ok(peer);
+                        return confirm(peer).await;
                     }
                 }
                 incoming = ln.accept() => {
@@ -263,6 +260,18 @@ impl Host {
         }
     }
 }
+// Confirm only the winning authenticated connection once the listener has closed.
+async fn confirm<S: AsyncRead + AsyncWrite + Unpin>(
+    mut peer: server::TlsStream<S>,
+) -> Result<server::TlsStream<S>> {
+    timeout(HANDSHAKE, async {
+        peer.write_u8(1).await?;
+        peer.flush().await
+    })
+    .await??;
+    Ok(peer)
+}
+
 async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     tls: TlsAcceptor,
     key: [u8; 32],

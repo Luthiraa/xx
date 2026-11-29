@@ -1,6 +1,7 @@
 """Exercise the graphical chat, keyboard controls, and cleanup in a POSIX terminal."""
 
 from contextlib import contextmanager
+import base64
 import fcntl
 import os
 import pty
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import termios
 import time
+import zlib
 
 
 @contextmanager
@@ -59,6 +61,40 @@ def test_demo(program):
         send(b"q")
 
 
+def test_zoom(program):
+    # Compare the static corner of the animated demo with the RGB actually sent to Kitty.
+    def raster(expect, width, height):
+        expect(f",f=24,o=z,s={width},v={height},q=2,m=".encode())
+        compressed = bytearray()
+        while True:
+            more = expect(b";")
+            compressed.extend(base64.b64decode(expect(b"\x1b\\"), validate=True))
+            if more == b"0":
+                rgb = zlib.decompress(compressed)
+                assert len(rgb) == width * height * 3
+                return rgb
+            expect(b"q=2,m=")
+
+    with terminal(program, "demo", "--renderer", "kitty", "--fps", "1") as (send, expect):
+        full = raster(expect, 1920, 1080)
+        for key, x, y in [
+            (b"z", 0, 0), (b"\x1b[C", 214, 0), (b"\x1b[B", 214, 118),
+            (b"c", 214, 118), (b"\x1b[A", 214, 0), (b"\x1b[D", 0, 0),
+        ]:
+            send(key)
+            if key == b"c":
+                expect(b"Enter send")
+                send(b"\x1b")
+            crop = raster(expect, 640, 352)
+            for row in range(48):
+                src = ((y + row) * 1920 + x) * 3
+                dst = row * 640 * 3
+                assert crop[dst:dst + 48 * 3] == full[src:src + 48 * 3]
+        send(b"z")
+        assert raster(expect, 1920, 1080)[:48 * 3] == full[:48 * 3]
+        send(b"q")
+
+
 def test_direct(program):
     # No capture source or media devices are available to these chat peers.
     with terminal(program, "chat", "--listen", "127.0.0.1:0") as (host, host_view):
@@ -79,6 +115,7 @@ def test_direct(program):
 if __name__ == "__main__":
     executable = sys.argv[1] if len(sys.argv) > 1 else "./xx"
     test_demo(executable)
+    test_zoom(executable)
     if "--direct" in sys.argv[2:]:
         test_direct(executable)
-    print("Chat, disconnect, and terminal restoration passed.")
+    print("Chat, zoom, disconnect, and terminal restoration passed.")
