@@ -6,7 +6,13 @@ rust-version = "1.88"
 description = "Direct, end-to-end encrypted terminal chat, voice and screen sharing"
 repository = "https://github.com/Luthiraa/xx"
 readme = "README.md"
-include = ["Cargo.toml", "Cargo.lock", "build.rs", "Info.plist", "src/**", "tests/**", "scripts/**", "README.md", "docs/GUIDE.md"]
+build = "build/build.rs"
+include = [
+    "build/build.rs", "build/Info.plist", "src/**", "tests/**",
+    "scripts/*.py", "scripts/*.sh", "scripts/*.ps1", "scripts/licenses/*",
+    "npm/package.json", "npm/npm-shrinkwrap.json", "npm/bin/xx.js", "npm/README.md",
+    "README.md", "docs/GUIDE.md",
+]
 
 [dependencies]
 anyhow = "1"

@@ -1,8 +1,8 @@
 """Pack the five native binaries and notices for an npm release.
 
 Commit the platform archives first, then pin the optional dependency URLs in
-package.json to that commit. Run this script again, copy npm-shrinkwrap.json
-from the output directory into the checkout, and run npm pack. Distribute
+npm/package.json to that commit. Run this script again, copy npm-shrinkwrap.json
+from the output directory into npm/, and run npm pack ./npm. Distribute
 the resulting launcher as xduet.tgz in npm-xduet-v<VERSION>.
 """
 
@@ -65,7 +65,7 @@ def main():
         ["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked", "--offline"], cwd=ROOT
     )
     project = next(p for p in json.loads(metadata)["packages"] if p["name"] == "xx")
-    launcher = json.loads((ROOT / "package.json").read_bytes())
+    launcher = json.loads((ROOT / "npm/package.json").read_bytes())
     if launcher["version"] != project["version"]:
         parser.error("package.json version must match Cargo.toml")
     dependencies = launcher["optionalDependencies"]

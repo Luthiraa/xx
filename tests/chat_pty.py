@@ -1,6 +1,7 @@
 """Exercise the graphical chat, keyboard controls, and cleanup in a POSIX terminal."""
 
 from contextlib import contextmanager
+import argparse
 import base64
 import fcntl
 import os
@@ -8,7 +9,6 @@ import pty
 import select
 import struct
 import subprocess
-import sys
 import termios
 import time
 import zlib
@@ -113,9 +113,12 @@ def test_direct(program):
 
 
 if __name__ == "__main__":
-    executable = sys.argv[1] if len(sys.argv) > 1 else "./xx"
-    test_demo(executable)
-    test_zoom(executable)
-    if "--direct" in sys.argv[2:]:
-        test_direct(executable)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("program", nargs="?", default="build/target/debug/xx")
+    parser.add_argument("--direct", action="store_true", help="also exercise two chat peers over loopback")
+    args = parser.parse_args()
+    test_demo(args.program)
+    test_zoom(args.program)
+    if args.direct:
+        test_direct(args.program)
     print("Chat, zoom, disconnect, and terminal restoration passed.")

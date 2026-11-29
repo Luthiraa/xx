@@ -41,7 +41,7 @@ Use Rust 1.88 or later. Windows needs the MSVC Rust toolchain, Visual Studio Bui
 cargo install --git https://github.com/Luthiraa/xx.git --tag v0.3.1 --locked xx
 ```
 
-To work from the latest checkout, clone the public repository with `git clone https://github.com/Luthiraa/xx.git`. From inside it, run `cargo install --locked --path .`.
+To run from a checkout, use `cargo run --locked -- chat` from the repository root. To install that build, use `cargo install --locked --path .`. The npm launcher lives in `npm/`. To pack it locally, run `npm pack` inside that directory.
 
 ## Run
 
@@ -166,4 +166,4 @@ A separate test fed a 120 Hz HD source through both TLS peers and Kitty 0.45’s
 
 ## Validation
 
-In a source checkout, run `cargo test --release --locked` for authentication, frame integrity, pane selection, chat, voice, backpressure, and disconnect checks. On macOS or Linux, `python3 tests/chat_pty.py ./target/release/xx --direct` exercises a two-way conversation between separate processes and checks that both terminals return to their original modes on disconnect. The TCP integration check needs permission to bind a loopback socket. On Linux, `xvfb-run -a cargo test --release --locked --test x11_capture -- --ignored` verifies idle capture, redraw, resize and window closure.
+In a source checkout, run `cargo test --release --locked` for authentication, frame integrity, pane selection, chat, voice, backpressure, and disconnect checks. On macOS or Linux, `python3 tests/chat_pty.py build/target/release/xx --direct` exercises a two-way conversation between separate processes and checks that both terminals return to their original modes on disconnect. The TCP integration check needs permission to bind a loopback socket. On Linux, `xvfb-run -a cargo test --release --locked --test x11_capture -- --ignored` verifies idle capture, redraw, resize and window closure.

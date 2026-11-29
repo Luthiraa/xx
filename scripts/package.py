@@ -23,7 +23,7 @@ PLATFORMS = {
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output-dir", type=Path, default=Path("dist"))
+    parser.add_argument("--output-dir", type=Path, default=Path("build/dist"))
     args = parser.parse_args()
 
     target = host_target()
