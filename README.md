@@ -1,7 +1,7 @@
 <p><samp><strong>xduet</strong><br>
 private one-to-one terminal chat with voice and optional pixel screen sharing. peers connect directly over end-to-end encrypted TLS 1.3.</samp></p>
 
-<p><samp>use the <a href="docs/GUIDE.md#installation">release installer</a> until the first npm publication. once published, run this on both devices with Node.js 18+.</samp></p>
+<p><samp>install on both devices with Node.js 18+.</samp></p>
 
 ```sh
 npm install -g xduet

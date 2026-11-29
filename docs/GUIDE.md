@@ -7,7 +7,7 @@ Start a direct, end-to-end encrypted conversation between two terminals. Both pe
 Install Node.js 18 or later with npm on each device. Run this command in PowerShell or a macOS or Linux terminal.
 
 ```sh
-npm install --global https://raw.githubusercontent.com/Luthiraa/xx/npm-xduet-v0.3.1/xduet.tgz
+npm install -g xduet
 xduet --version
 ```
 
