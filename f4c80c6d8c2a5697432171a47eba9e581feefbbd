@@ -1,0 +1,26 @@
+scripts/install.ps1
+  s_fb10cd96446401::t_ecfb4b77675993 5
+scripts/install.sh
+  s_fb10cd96446401::t_ecfb4b77675993 45
+npm/npm-shrinkwrap.json
+  s_fb10cd96446401::t_20e5904436c3e2 3,9,28-32,36,43-44,48,55-56,60,70-71,75,85-86,90,97-98
+npm/package.json
+  s_fb10cd96446401::t_ecfb4b77675993 3,5
+  s_fb10cd96446401::t_0470b06878c3d7 14-18
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "f4c80c6d8c2a5697432171a47eba9e581feefbbd",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
