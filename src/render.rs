@@ -29,7 +29,7 @@ fn windows_terminal() -> bool {
         )
 }
 impl Mode {
-    pub fn detect(self) -> Self {
+    fn detect(self) -> Self {
         if self != Self::Auto {
             return self;
         }
@@ -146,9 +146,9 @@ impl Renderer {
         out: &mut impl Write,
         size: WindowSize,
         f: &Frame,
-        region: Rect,
+        region: Option<Rect>,
     ) -> Result<bool> {
-        self.draw_damage(out, size, f, Some(region), None)
+        self.draw_damage(out, size, f, region, None)
     }
 
     fn draw_damage(
@@ -188,10 +188,14 @@ impl Renderer {
                 self.buf.extend_from_slice(b"\x1b[?2026h");
                 if resized {
                     self.scratch_frame = false;
+                    move_to(&mut self.buf, 0, 0)?;
                 }
                 let scroll =
                     patch.filter(|p| self.kitty_compose && !resized && p.zstd && p.shift != 0);
-                if let Some((p, strips)) = scroll.and_then(|p| scroll_strips(p).map(|s| (p, s))) {
+                let corrections;
+                let repaint = if let Some(p) = scroll
+                    && let Some(strips) = scroll_strips(p)
+                {
                     if !self.scratch_frame {
                         write!(
                             self.buf,
@@ -209,26 +213,21 @@ impl Renderer {
                         self.buf,
                         "\x1b_Ga=c,i={ID},r=1,c=2,X={x},Y={src_y},w={w},h={h},C=1,q=2\x1b\\\x1b_Ga=c,i={ID},r=2,c=1,x={x},y={dst_y},w={w},h={h},C=1,q=2\x1b\\"
                     )?;
-                    for strip in strips {
-                        kitty_image(&mut self.buf, b, false, strip, &f.encode(strip)?.data)?;
-                    }
-                } else if let Some(regions) = split {
-                    for region in regions {
-                        kitty_image(&mut self.buf, b, false, region, &f.encode(region)?.data)?;
-                    }
+                    corrections = strips;
+                    corrections.as_slice()
                 } else {
-                    if resized {
-                        move_to(&mut self.buf, 0, 0)?;
-                    }
+                    regions
+                };
+                for &region in repaint {
                     let reencoded;
                     let pixels = match patch {
-                        Some(p) if !p.zstd && p.shift == 0 && p.r == changed => &p.data,
+                        Some(p) if !p.zstd && p.shift == 0 && p.r == region => &p.data,
                         _ => {
-                            reencoded = f.encode(changed)?;
+                            reencoded = f.encode(region)?;
                             &reencoded.data
                         }
                     };
-                    kitty_image(&mut self.buf, b, resized, changed, pixels)?;
+                    kitty_image(&mut self.buf, b, resized, region, pixels)?;
                 }
                 self.buf.extend_from_slice(b"\x1b[?2026l");
             }
@@ -534,7 +533,7 @@ mod tests {
                     }
                 }
                 let mut output = Vec::new();
-                renderer.draw_region(&mut output, s, &f, change)?;
+                renderer.draw_region(&mut output, s, &f, Some(change))?;
                 let mut uploads = 0;
                 for command in std::str::from_utf8(&output)?.split("\x1b[") {
                     let Some((position, command)) =

@@ -1,5 +1,6 @@
 use super::*;
 use crate::pixels::Patch;
+use crate::voice::Format::{Chat, Screen};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt, DuplexStream, duplex},
     sync::watch as channel,
@@ -194,8 +195,8 @@ async fn direct_chat_authenticates_and_stays_live_without_a_screen() -> Result<(
         client.get_ref().1.protocol_version(),
         Some(ProtocolVersion::TLSv1_3)
     );
-    let (mut one, host_wire) = comms::chat_channels();
-    let (mut two, client_wire) = comms::chat_channels();
+    let (mut one, host_wire) = comms::channels(Chat);
+    let (mut two, client_wire) = comms::channels(Chat);
     let host_task = tokio::spawn(comms::chat(sender.into(), host_wire));
     let client_task = tokio::spawn(comms::chat(client.into(), client_wire));
     // More than one inactivity deadline passes while the peers have nothing to say.
@@ -277,14 +278,14 @@ async fn encrypted_crop_and_disconnect() -> Result<()> {
             rx,
             Some((crop, bounds)),
             60,
-            comms::channels().1,
+            comms::channels(Screen).1,
             |_| Ok(()),
         ));
         let mut count = 0;
         let mut tx = Some(tx);
         let end = timeout(
             Duration::from_secs(2),
-            stream::view(client, comms::channels().1, |f, p, _| {
+            stream::view(client, comms::channels(Screen).1, |f, p, _| {
                 if let Some(p) = p {
                     ensure!(
                         f.rgb == expected[count].rgb,
@@ -319,9 +320,14 @@ async fn slow_viewer_skips_stale_frames() -> Result<()> {
     let f = wave(0.);
     let (tx, rx) = channel::channel(Some(Arc::new(f)));
     let (a, mut b) = connected_pair(peer::PIXEL_PROTOCOL).await?;
-    let server = tokio::spawn(stream::send(a, rx, None, 60, comms::channels().1, |_| {
-        Ok(())
-    }));
+    let server = tokio::spawn(stream::send(
+        a,
+        rx,
+        None,
+        60,
+        comms::channels(Screen).1,
+        |_| Ok(()),
+    ));
     let mut canvas = Frame::default();
     for i in 1..=2 {
         canvas.apply(&Patch::read(&mut b).await?.unwrap())?;
@@ -466,8 +472,8 @@ async fn encrypted_chat_and_voice_during_an_idle_share() -> Result<()> {
     let (server, client) = connected_pair(peer::COMMS_PROTOCOL).await?;
     let frame = Arc::new(wave(0.));
     let (_capture, frames) = channel::channel(Some(frame.clone()));
-    let (mut host_ui, host_wire) = comms::channels();
-    let (mut viewer_ui, viewer_wire) = comms::channels();
+    let (mut host_ui, host_wire) = comms::channels(Screen);
+    let (mut viewer_ui, viewer_wire) = comms::channels(Screen);
     let mut sender = tokio::task::JoinSet::new();
     sender.spawn(stream::send(server, frames, None, 120, host_wire, |_| {
         Ok(())
@@ -530,7 +536,7 @@ async fn hd_cursor_latency() -> Result<()> {
         rx,
         None,
         120,
-        comms::channels().1,
+        comms::channels(Screen).1,
         |_| Ok(()),
     ));
     let size = termina::WindowSize {
@@ -545,7 +551,7 @@ async fn hd_cursor_latency() -> Result<()> {
     let mut bytes = 0;
     let mut start = Instant::now();
     let mut index = 0;
-    let viewer = stream::view(client, comms::channels().1, |frame, patch, _| {
+    let viewer = stream::view(client, comms::channels(Screen).1, |frame, patch, _| {
         if patch.is_none() {
             return Ok(());
         }

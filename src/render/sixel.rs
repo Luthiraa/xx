@@ -195,9 +195,10 @@ pub(super) fn draw(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect)
             if k == 0 {
                 run(out, (1 << rows.len()) - 1, area.w)?;
             } else {
-                let mut end = 0;
                 let color = &mut masks[k * area.w..(k + 1) * area.w];
-                let mut span = (0, 0, 0);
+                let mut next_column = 0;
+                let mut run_mask = 0;
+                let mut run_length = 0;
                 for block in used.drain(..) {
                     let start = block * 32;
                     let line = &mut color[start..(start + 32).min(area.w)];
@@ -207,18 +208,17 @@ pub(super) fn draw(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect)
                             continue;
                         }
                         let x = start + i;
-                        if x == span.1 && mask == span.2 {
-                            span.1 += 1;
-                        } else {
-                            run(out, 0, span.0 - end)?;
-                            run(out, span.2, span.1 - span.0)?;
-                            end = span.1;
-                            span = (x, x + 1, mask);
+                        if x != next_column || mask != run_mask {
+                            run(out, run_mask, run_length)?;
+                            run(out, 0, x - next_column)?;
+                            run_mask = mask;
+                            run_length = 0;
                         }
+                        run_length += 1;
+                        next_column = x + 1;
                     }
                 }
-                run(out, 0, span.0 - end)?;
-                run(out, span.2, span.1 - span.0)?;
+                run(out, run_mask, run_length)?;
             }
             out.push(b'$');
         }
@@ -230,6 +230,24 @@ pub(super) fn draw(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn color_runs_cross_block_boundaries_and_skip_blank_columns() {
+        let mut frame = Frame {
+            w: 72,
+            h: 6,
+            rgb: vec![0; 72 * 6 * 3],
+        };
+        for (columns, rows) in [(1..7, 0..1), (29..36, 0..2), (36..38, 2..3), (66..67, 5..6)] {
+            for y in rows {
+                let start = (y * frame.w + columns.start) * 3;
+                frame.rgb[start..start + columns.len() * 3].fill(255);
+            }
+        }
+        let mut output = Vec::new();
+        draw(&mut output, &frame, frame.w, frame.h, frame.rect()).unwrap();
+        assert!(output.ends_with(b"#1?!6@!22?!7BCC!28?_$\x1b\\"));
+    }
 
     #[test]
     fn grayscale_ramp_uses_each_available_sixel_intensity() {

@@ -110,13 +110,14 @@ async fn chat_session(
     input: &mut Input,
     tls: tokio_rustls::TlsStream<TcpStream>,
 ) -> Result<()> {
-    let (local, wire) = comms::chat_channels();
+    let (local, wire) = comms::channels(voice::Format::Chat);
     let screen = session::Screen::new(ui, session::Role::Chat, true)?;
     tokio::select! {
         result = comms::chat(tls, wire) => peer_ended(result),
         result = session::controls(&screen, input, local) => result,
     }
 }
+
 async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
     let id = if let Some(id) = o.window {
         id
@@ -146,10 +147,11 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
     )?;
     let mut src = capture::start(id.clone(), o.fps, o.edge as usize);
     let mut frames = src.frames.clone();
-    let first = tokio::select! {biased;
-        r=&mut src.worker=>return r?,
-        r=frames.wait_for(|f|f.is_some())=>r?.as_ref().unwrap().clone(),
-        r=input.quit()=>return r
+    let first = tokio::select! {
+        biased;
+        result = &mut src.worker => return result?,
+        frame = frames.wait_for(Option::is_some) => frame?.as_ref().unwrap().clone(),
+        quit = input.quit() => return quit,
     };
     let bounds = first.rect();
     let crop = if o.pane {
@@ -177,7 +179,7 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
         .map(|r| format!("Pane {} × {} at ({}, {})", r.w, r.h, r.x, r.y))
         .unwrap_or_else(|| format!("Window {id}"));
     let enabled = peer::supports_comms(peer.get_ref().1.alpn_protocol());
-    let (local, wire) = comms::channels();
+    let (local, wire) = comms::channels(voice::Format::Screen);
     let screen = session::Screen::new(ui, session::Role::Sharing(&name), enabled)?;
     let stream = stream::send(
         peer,
@@ -193,6 +195,7 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
         backend = &mut src.worker => backend?,
     }
 }
+
 async fn watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static>(
     ui: &mut Ui,
     input: &mut Input,
@@ -200,7 +203,7 @@ async fn watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 
     role: session::Role<'_>,
 ) -> Result<()> {
     let enabled = peer::supports_comms(peer.get_ref().1.alpn_protocol());
-    let (local, wire) = comms::channels();
+    let (local, wire) = comms::channels(voice::Format::Screen);
     let screen = session::Screen::new(ui, role, enabled)?;
     let stream = stream::view(peer, wire, |frame, patch, status| {
         screen.borrow_mut().pixels(frame, patch, status)
@@ -210,6 +213,7 @@ async fn watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 
         result = session::controls(&screen, input, local) => result,
     }
 }
+
 async fn join(ui: &mut Ui, input: &mut Input, piped: Option<Invite>) -> Result<()> {
     let invite = if let Some(invite) = piped {
         invite
@@ -243,6 +247,7 @@ async fn join(ui: &mut Ui, input: &mut Input, piped: Option<Invite>) -> Result<(
         watch(ui, input, peer, session::Role::Viewer).await
     }
 }
+
 fn wave_background(w: usize, h: usize) -> Frame {
     let mut row = [12, 21, 28].repeat(w);
     for pixel in row.chunks_exact_mut(3).step_by(40) {
@@ -273,6 +278,7 @@ fn wave_frame(background: &Frame, t: f64) -> Frame {
     }
     frame
 }
+
 async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
     let host = Host::new("127.0.0.1:1".into())?;
     let ticket = host.ticket.clone();
@@ -282,7 +288,7 @@ async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
     let mut workers = tokio::task::JoinSet::new();
     workers.spawn(async move {
         let peer = host.accept_stream(a).await?;
-        let (mut local, wire) = comms::channels();
+        let (mut local, wire) = comms::channels(voice::Format::Screen);
         let echo = async {
             while let Some(message) = local.incoming.recv().await {
                 if let comms::Message::Chat(_) = message {
@@ -328,6 +334,7 @@ async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
         r = viewer => r,
     }
 }
+
 async fn app(cli: Cli, piped: Option<Invite>) -> Result<()> {
     if matches!(cli.cmd, Some(Action::Windows)) {
         for (id, title) in capture::list().await? {
@@ -381,19 +388,25 @@ async fn app(cli: Cli, piped: Option<Invite>) -> Result<()> {
         Action::Windows => unreachable!(),
     }
 }
+
 async fn interrupted() -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
         let mut hup = signal(SignalKind::hangup())?;
         let mut term = signal(SignalKind::terminate())?;
-        tokio::select! {r=tokio::signal::ctrl_c()=>r,_=hup.recv()=>Ok(()),_=term.recv()=>Ok(())}
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = hup.recv() => Ok(()),
+            _ = term.recv() => Ok(()),
+        }
     }
     #[cfg(windows)]
     {
         tokio::signal::ctrl_c().await
     }
 }
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|a| a == "_capture") {
@@ -411,9 +424,13 @@ fn run() -> Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            tokio::select! {r=app(cli,piped)=>r,r=interrupted()=>Ok(r?)}
+            tokio::select! {
+                result = app(cli, piped) => result,
+                result = interrupted() => Ok(result?),
+            }
         })
 }
+
 fn peer_ended(result: Result<()>) -> Result<()> {
     if let Err(e) = &result
         && e.downcast_ref::<std::io::Error>().is_some_and(|e| {
@@ -429,6 +446,7 @@ fn peer_ended(result: Result<()>) -> Result<()> {
     }
     result
 }
+
 fn main() {
     if let Err(e) = run() {
         if e.is::<ui::Quit>() {

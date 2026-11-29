@@ -13,6 +13,23 @@ use tokio::{
 pub(crate) const TIMEOUT: Duration = Duration::from_secs(12);
 pub type Frames = watch::Receiver<Option<Arc<Frame>>>;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PixelFormat {
+    Basic,
+    Scroll,
+    Zstd,
+}
+
+impl PixelFormat {
+    fn negotiated(protocol: Option<&[u8]>) -> Self {
+        match protocol {
+            Some(peer::COMMS_PROTOCOL | peer::PIXEL_PROTOCOL) => Self::Zstd,
+            Some(peer::SCROLL_PROTOCOL) => Self::Scroll,
+            _ => Self::Basic,
+        }
+    }
+}
+
 async fn timed_io<T>(io: impl Future<Output = std::io::Result<T>>) -> std::io::Result<T> {
     use std::{future::poll_fn, pin::pin, task::Poll};
     let mut io = pin!(io);
@@ -167,15 +184,14 @@ pub async fn send<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     status: impl FnMut(String) -> Result<()>,
 ) -> Result<()> {
     let protocol = io.get_ref().1.alpn_protocol();
+    let format = PixelFormat::negotiated(protocol);
     if peer::supports_comms(protocol) {
         comms::session(io, wire, |screen| {
-            send_pixels(screen, frames, selection, fps, true, true, status)
+            send_pixels(screen, frames, selection, fps, format, status)
         })
         .await
     } else {
-        let hd = protocol == Some(peer::PIXEL_PROTOCOL);
-        let scroll = hd || protocol == Some(peer::SCROLL_PROTOCOL);
-        send_pixels(io, frames, selection, fps, hd, scroll, status).await
+        send_pixels(io, frames, selection, fps, format, status).await
     }
 }
 
@@ -184,11 +200,10 @@ async fn send_pixels(
     mut frames: Frames,
     selection: Option<(Rect, Rect)>,
     fps: u32,
-    hd: bool,
-    scroll: bool,
+    format: PixelFormat,
     mut status: impl FnMut(String) -> Result<()>,
 ) -> Result<()> {
-    let mut encoder = if hd {
+    let mut encoder = if format == PixelFormat::Zstd {
         crate::pixels::Encoder::with_zstd()?
     } else {
         crate::pixels::Encoder::new()
@@ -222,7 +237,7 @@ async fn send_pixels(
                     ensure!(frame.rect() == source, "source dimensions changed; select the pane again");
                     region
                 } else { frame.rect() };
-                if let Some(patch) = encoder.update(&frame, &previous, view, scroll)? {
+                if let Some(patch) = encoder.update(&frame, &previous, view, format != PixelFormat::Basic)? {
                     let sent = Instant::now();
                     patch.send(&mut out).await?;
                     last_activity = Instant::now();
@@ -248,23 +263,18 @@ pub async fn view<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     draw: impl FnMut(&Frame, Option<&Patch>, Option<String>) -> Result<()>,
 ) -> Result<()> {
     let protocol = io.get_ref().1.alpn_protocol();
+    let format = PixelFormat::negotiated(protocol);
     let redraw = wire.redraw.clone();
     if peer::supports_comms(protocol) {
-        comms::session(io, wire, |screen| {
-            view_pixels(screen, true, true, redraw, draw)
-        })
-        .await
+        comms::session(io, wire, |screen| view_pixels(screen, format, redraw, draw)).await
     } else {
-        let hd = protocol == Some(peer::PIXEL_PROTOCOL);
-        let scroll = hd || protocol == Some(peer::SCROLL_PROTOCOL);
-        view_pixels(io, hd, scroll, redraw, draw).await
+        view_pixels(io, format, redraw, draw).await
     }
 }
 
 async fn view_pixels(
     io: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
-    hd: bool,
-    scroll: bool,
+    format: PixelFormat,
     mut redraw: watch::Receiver<()>,
     mut draw: impl FnMut(&Frame, Option<&Patch>, Option<String>) -> Result<()>,
 ) -> Result<()> {
@@ -278,7 +288,8 @@ async fn view_pixels(
             let patch = Patch::read(&mut input).await?;
             if let Some(p) = &patch {
                 ensure!(
-                    (!p.zstd || hd) && (p.shift == 0 || scroll),
+                    (!p.zstd || format == PixelFormat::Zstd)
+                        && (p.shift == 0 || format != PixelFormat::Basic),
                     "unnegotiated pixel format"
                 );
             }
@@ -330,6 +341,7 @@ async fn view_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::voice;
 
     #[tokio::test(start_paused = true)]
     async fn missing_frame_bytes_time_out_even_while_sending_keepalives() -> Result<()> {
@@ -337,7 +349,7 @@ mod tests {
         stalled_sender.write_u32(100).await?; // The rest of the frame header never arrives.
         let (_redraw, changes) = watch::channel(());
         let start = Instant::now();
-        let err = view_pixels(viewer, true, true, changes, |_, _, _| Ok(()))
+        let err = view_pixels(viewer, PixelFormat::Zstd, changes, |_, _, _| Ok(()))
             .await
             .unwrap_err();
         assert_eq!(
@@ -379,15 +391,15 @@ mod tests {
             }
             std::io::Result::Ok(())
         };
-        let (host_ui, host_wire) = comms::channels();
-        let (viewer_ui, viewer_wire) = comms::channels();
+        let (host_ui, host_wire) = comms::channels(voice::Format::Screen);
+        let (viewer_ui, viewer_wire) = comms::channels(voice::Format::Screen);
         let (painted, mut frames_drawn) = tokio::sync::mpsc::channel(1);
         let start = Instant::now();
         tokio::select! {
             result = forward => anyhow::bail!("screen link ended: {result:?}"),
             result = tokio::io::copy(&mut from_viewer, &mut to_sender) => anyhow::bail!("return link ended: {result:?}"),
-            result = comms::session(sender, host_wire, |io| send_pixels(io, frames, None, 120, true, true, |_| Ok(()))) => anyhow::bail!("sender ended: {result:?}"),
-            result = comms::session(viewer, viewer_wire, |io| view_pixels(io, true, true, viewer_ui.redraw.subscribe(), |received, patch, _| {
+            result = comms::session(sender, host_wire, |io| send_pixels(io, frames, None, 120, PixelFormat::Zstd, |_| Ok(()))) => anyhow::bail!("sender ended: {result:?}"),
+            result = comms::session(viewer, viewer_wire, |io| view_pixels(io, PixelFormat::Zstd, viewer_ui.redraw.subscribe(), |received, patch, _| {
                 if patch.is_some() {
                     ensure!(received.rgb == frame.rgb, "corrupt frame");
                     painted.try_send(())?;

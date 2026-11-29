@@ -118,18 +118,15 @@ pub fn advertised(bound: SocketAddr, host: Option<&str>) -> Result<String> {
         }
     } else if bound.ip().is_unspecified() {
         // A UDP connect only asks the OS for its source address; no packet is sent.
-        let s = UdpSocket::bind(if bound.is_ipv4() {
-            "0.0.0.0:0"
-        } else {
-            "[::]:0"
-        })?;
-        s.connect(if bound.is_ipv4() {
-            "192.0.2.1:9"
-        } else {
-            "[2001:db8::1]:9"
-        })
-        .context("choose the reachable host with --advertise")?;
-        SocketAddr::new(s.local_addr()?.ip(), bound.port()).to_string()
+        let socket = UdpSocket::bind(SocketAddr::new(bound.ip(), 0))?;
+        socket
+            .connect(if bound.is_ipv4() {
+                "192.0.2.1:9"
+            } else {
+                "[2001:db8::1]:9"
+            })
+            .context("choose the reachable host with --advertise")?;
+        SocketAddr::new(socket.local_addr()?.ip(), bound.port()).to_string()
     } else {
         bound.to_string()
     };

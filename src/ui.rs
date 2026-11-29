@@ -101,7 +101,7 @@ impl Ui {
         Ok(())
     }
 
-    pub fn session_panel(&mut self, lines: &[String], title: &str, footer: &str) -> Result<()> {
+    pub fn session_panel(&mut self, lines: &[&str], title: &str, footer: &str) -> Result<()> {
         let s = self.size()?;
         write!(self.term, "\x1b[?25l{CLEAR}")?;
         for (row, line) in lines
@@ -233,13 +233,9 @@ impl Ui {
         let layout = if let Some(zoom) = &mut self.zoom
             && f.w > 0
         {
-            match zoom.update(f, s, self.renderer.mode, p.map(|patch| patch.r)) {
-                Some(region) => {
-                    self.renderer
-                        .draw_region(&mut self.term, s, &zoom.image, region)?
-                }
-                None => self.renderer.draw(&mut self.term, s, &zoom.image, None)?,
-            }
+            let region = zoom.update(f, s, self.renderer.mode, p.map(|patch| patch.r));
+            self.renderer
+                .draw_region(&mut self.term, s, &zoom.image, region)?
         } else {
             self.renderer.draw(&mut self.term, s, f, p)?
         };
@@ -346,7 +342,7 @@ impl Ui {
                     }
                     for edge in dirty {
                         self.renderer
-                            .draw_region(&mut self.term, size, &preview, edge)?;
+                            .draw_region(&mut self.term, size, &preview, Some(edge))?;
                     }
                 }
                 self.bar(size, " xx   SELECT PANE", hint)?;

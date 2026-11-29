@@ -148,9 +148,9 @@ impl<'a> Screen<'a> {
         } else if let Role::Sharing(name) = self.role {
             self.ui.session_panel(
                 &[
-                    String::new(),
-                    format!("  {name}"),
-                    String::from("  You can work in the source window."),
+                    "",
+                    &format!("  {name}"),
+                    "  You can work in the source window.",
                 ],
                 &self.title,
                 &self.footer,

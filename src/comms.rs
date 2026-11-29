@@ -145,11 +145,7 @@ fn queue(format: Format) -> (Outgoing, Incoming) {
     )
 }
 
-pub fn channels() -> (Local, Wire) {
-    channels_for(Format::Screen)
-}
-
-fn channels_for(format: Format) -> (Local, Wire) {
+pub fn channels(format: Format) -> (Local, Wire) {
     let (outgoing, from_ui) = queue(format);
     let (to_ui, incoming) = queue(format);
     let (redraw, redraws) = watch::channel(());
@@ -165,10 +161,6 @@ fn channels_for(format: Format) -> (Local, Wire) {
             redraw: redraws,
         },
     )
-}
-
-pub fn chat_channels() -> (Local, Wire) {
-    channels_for(Format::Chat)
 }
 
 pub async fn chat<S: AsyncRead + AsyncWrite + Unpin>(
@@ -342,7 +334,7 @@ mod tests {
         ] {
             let (mut peer, input) = tokio::io::duplex(64);
             let (_screen, video) = tokio::io::duplex(64);
-            let (_ui, wire) = channels();
+            let (_ui, wire) = channels(Format::Screen);
             peer.write_all(bytes).await?;
             assert!(
                 timeout(Duration::from_secs(1), multiplex(input, Some(video), wire))
