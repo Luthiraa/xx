@@ -3,9 +3,9 @@ private one-to-one terminal chat with voice and optional pixel screen sharing. p
 
 <p><samp>start a conversation with <strong>xx chat</strong> and send the invitation privately. on the other device, run <strong>xx join</strong>. both people can type immediately. press F2 for the mic, F3 for playback, or Esc to end the chat.</samp></p>
 
-[![Live screen share from a shell on the left to an emulated Windows Terminal viewer on the right](docs/media/screen-share.gif)](docs/media/screen-share.mp4?raw=1)
+[![A graphical calculator and a Vim editing session shared live with an xterm viewer](docs/media/screen-share.gif)](docs/media/screen-share.mp4?raw=1)
 
-<p><samp>live shell on the left. on the right, an emulated Windows Terminal viewer zooms, pans and returns to fit. <a href="https://github.com/Luthiraa/xx/blob/main/docs/media/screen-share.mp4?raw=1">watch the full recording</a> · <a href="docs/GUIDE.md#build-from-source">build this viewer</a></samp></p>
+<p><samp>xx shares xcalc and a live Vim edit with an xterm viewer. the recording shows pane selection, zoom, two-way chat and a spoken mic check. <a href="https://github.com/Luthiraa/xx/blob/main/docs/media/screen-share.mp4?raw=1">watch with sound</a> · <a href="docs/GUIDE.md#build-from-source">build this viewer</a></samp></p>
 
 <p><samp>install the tagged v0.3.0 release on both devices with a GitHub CLI login that can read this private repository. if an archive is unavailable, <a href="docs/GUIDE.md#build-from-source">build from source</a>.<br>
 macOS or Linux</samp></p>
