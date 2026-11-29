@@ -34,7 +34,18 @@ The commands below use `xx` for an executable on your PATH. From the extracted f
 
 ### Build from source
 
-Build with Rust 1.88 or later and your platform’s native build tools. Windows uses the MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. macOS uses Xcode Command Line Tools and the system SDK. Linux source builds need ALSA development headers and pkg-config. With Cargo installed, this command builds the tagged release and installs the executable in Cargo’s binary directory.
+Build with Rust 1.88 or later and your platform’s native build tools. Windows uses the MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. macOS uses Xcode Command Line Tools and the system SDK. Linux source builds need ALSA development headers and pkg-config.
+
+To install the viewer shown in the README recording, first sign in to GitHub CLI with repository access. Run these commands from a directory where you want to clone xx. They work in PowerShell, macOS, and Linux.
+
+```sh
+gh repo clone Luthiraa/xx
+cargo install --locked --path xx
+```
+
+If you already have the repository, run `git pull --ff-only` on `main` and `cargo install --locked --path .` inside the checkout. Only the viewing machine needs the updated zoom and rendering code.
+
+To install the tagged v0.3.0 source instead, run this command with Git configured to read the private repository.
 
 ```sh
 cargo install --git https://github.com/Luthiraa/xx.git --tag v0.3.0 --locked xx
@@ -49,8 +60,6 @@ cargo build --release --locked
 ```
 
 On the host, run `./target/release/xx chat` (PowerShell: `.\target\release\xx.exe chat`). On the second machine run the same executable with `join`, paste the host’s complete invitation, and press Enter. Using the executable path selects the version you just built even if an older xx is on your PATH.
-
-To try the latest viewer changes, run `cargo build --release --locked` in the checkout containing those changes. The zoom controls and updated screen rendering described below are available in that build. Only the viewer needs it.
 
 ## Run
 
