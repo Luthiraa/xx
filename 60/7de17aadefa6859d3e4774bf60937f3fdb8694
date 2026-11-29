@@ -1,0 +1,25 @@
+src/main.rs
+  s_fb10cd96446401::t_61f3f43fe383a2 40,172-185,280,321,345-350,356
+src/peer.rs
+  s_fb10cd96446401::t_1c381687b69f44 49-60,69,74,76-84
+src/tests.rs
+  s_fb10cd96446401::t_c9b780604e1fc9 166-182
+src/ui.rs
+  s_fb10cd96446401::t_838aa5c21a7780 2,487-493,495,499-504,509-510
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "607de17aadefa6859d3e4774bf60937f3fdb8694",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
