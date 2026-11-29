@@ -180,6 +180,56 @@ fn piped_invitation_handles_windows_line_endings_and_rejects_extra_text() -> Res
     }
     Ok(())
 }
+#[tokio::test(start_paused = true)]
+async fn direct_chat_authenticates_and_stays_live_without_a_screen() -> Result<()> {
+    let host = Host::chat("127.0.0.1:4321".into())?;
+    let (a, b) = duplex(4096);
+    let (sender, client) = tokio::join!(
+        async {
+            let mut tls = host.authenticate(a).await?;
+            tls.write_u8(1).await?;
+            tls.flush().await?;
+            Ok::<_, anyhow::Error>(tls)
+        },
+        peer::connect(&host.ticket, b)
+    );
+    let (sender, client) = (sender?, client?);
+    assert_eq!(
+        sender.get_ref().1.alpn_protocol(),
+        Some(peer::CHAT_PROTOCOL)
+    );
+    assert_eq!(
+        client.get_ref().1.protocol_version(),
+        Some(ProtocolVersion::TLSv1_3)
+    );
+    let (mut one, host_wire) = comms::chat_channels();
+    let (mut two, client_wire) = comms::chat_channels();
+    let host_task = tokio::spawn(comms::chat(sender, host_wire));
+    let client_task = tokio::spawn(comms::chat(client, client_wire));
+    // More than one inactivity deadline passes while the peers have nothing to say.
+    time::sleep(stream::TIMEOUT * 3).await;
+    for (out, dest) in [
+        (&one.outgoing, &mut two.incoming),
+        (&two.outgoing, &mut one.incoming),
+    ] {
+        let text = String::from("hello 👋");
+        out.try_send(comms::Message::Chat(text.clone()))?;
+        assert_eq!(
+            timeout(Duration::from_secs(2), dest.recv()).await?,
+            Some(comms::Message::Chat(text))
+        );
+    }
+    client_task.abort();
+    assert!(timeout(Duration::from_secs(2), host_task).await??.is_err());
+    // A screen-only client cannot consume a chat session as a video stream.
+    let (a, b) = duplex(4096);
+    let (host_result, old_client) = tokio::join!(
+        host.authenticate(a),
+        peer::connect_with_protocols(&host.ticket, b, vec![peer::COMMS_PROTOCOL.to_vec()])
+    );
+    assert!(host_result.is_err() && old_client.is_err());
+    Ok(())
+}
 async fn connected_pair(
     protocol: &[u8],
 ) -> Result<(

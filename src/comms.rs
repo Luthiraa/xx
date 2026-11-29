@@ -17,6 +17,7 @@ const SCREEN: u8 = 0;
 const CHAT: u8 = 1;
 const VOICE: u8 = 2;
 const MIC: u8 = 3;
+const KEEPALIVE: u8 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Message {
@@ -156,6 +157,14 @@ pub fn channels() -> (Local, Wire) {
     )
 }
 
+pub fn chat_channels() -> (Local, Wire) {
+    channels()
+}
+
+pub async fn chat(tls: impl AsyncRead + AsyncWrite + Unpin, wire: Wire) -> Result<()> {
+    multiplex(tls, None, wire).await
+}
+
 pub(crate) async fn session<F: Future<Output = Result<()>>>(
     tls: impl AsyncRead + AsyncWrite + Unpin + Send + 'static,
     wire: Wire,
@@ -164,7 +173,7 @@ pub(crate) async fn session<F: Future<Output = Result<()>>>(
     let (screen, transport) = tokio::io::duplex(64 * 1024);
     // Keep audio and TLS I/O running while a terminal draws or the sender encodes.
     let mut worker = tokio::task::JoinSet::new();
-    worker.spawn(multiplex(tls, transport, wire));
+    worker.spawn(multiplex(tls, Some(transport), wire));
     tokio::select! {
         result = worker.join_next() => result.expect("transport task exists")?,
         result = pixels(screen) => result,
@@ -175,11 +184,12 @@ pub(crate) async fn session<F: Future<Output = Result<()>>>(
 // Split large screen frames so chat and audio can pass between video chunks.
 async fn multiplex(
     tls: impl AsyncRead + AsyncWrite + Unpin,
-    video: DuplexStream,
+    video: Option<DuplexStream>,
     mut wire: Wire,
 ) -> Result<()> {
     let (mut tls_read, mut tls_write) = split(tls);
-    let (mut video_read, mut video_write) = split(video);
+    let chat_only = video.is_none();
+    let (mut video_read, mut video_write) = video.map(split).unzip();
     let receive = async {
         let mut payload = vec![0; PACKET - HEADER];
         loop {
@@ -189,7 +199,8 @@ async fn multiplex(
             let n = usize::from(u16::from_be_bytes([high, low]));
             ensure!(
                 match kind {
-                    SCREEN => (1..=payload.len()).contains(&n),
+                    SCREEN => !chat_only && (1..=payload.len()).contains(&n),
+                    KEEPALIVE => chat_only && n == 0,
                     CHAT => (1..=MAX_CHAT_BYTES).contains(&n),
                     VOICE => n == VOICE_BYTES,
                     MIC => n == 1,
@@ -199,7 +210,8 @@ async fn multiplex(
             );
             read_bytes(&mut tls_read, &mut payload[..n]).await?;
             match kind {
-                SCREEN => write_bytes(&mut video_write, &payload[..n]).await?,
+                KEEPALIVE => (),
+                SCREEN => write_bytes(video_write.as_mut().unwrap(), &payload[..n]).await?,
                 VOICE => {
                     let _ = wire.incoming.queue_audio(|| payload[..n].to_vec());
                 }
@@ -220,6 +232,8 @@ async fn multiplex(
     };
     let transmit = async {
         let mut record = vec![0; PACKET];
+        let mut heartbeat = tokio::time::interval(Duration::from_secs(2));
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let (kind, n) = tokio::select! {
                 Some(message) = wire.outgoing.recv() => {
@@ -231,7 +245,8 @@ async fn multiplex(
                     record[HEADER..HEADER + data.len()].copy_from_slice(data);
                     (kind, data.len())
                 }
-                n = video_read.read(&mut record[HEADER..]) => {
+                _ = heartbeat.tick(), if chat_only => (KEEPALIVE, 0),
+                n = async { video_read.as_mut().unwrap().read(&mut record[HEADER..]).await }, if !chat_only => {
                     let n = n?;
                     if n == 0 { return Ok(()); }
                     (SCREEN, n)
@@ -316,7 +331,7 @@ mod tests {
             let (_ui, wire) = channels();
             peer.write_all(bytes).await?;
             assert!(
-                timeout(Duration::from_secs(1), multiplex(input, video, wire))
+                timeout(Duration::from_secs(1), multiplex(input, Some(video), wire))
                     .await?
                     .is_err()
             );

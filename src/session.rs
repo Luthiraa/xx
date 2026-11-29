@@ -14,6 +14,7 @@ use unicode_width::UnicodeWidthChar;
 
 #[derive(Clone, Copy)]
 pub enum Role<'a> {
+    Chat,
     Sharing(&'a str),
     Viewer,
     Demo,
@@ -25,7 +26,7 @@ pub struct Screen<'a> {
     enabled: bool,
     chat: bool,
     draft: String,
-    history: VecDeque<String>,
+    history: VecDeque<(&'static str, String)>,
     unread: usize,
     scroll: usize,
     mic: &'static str,
@@ -44,7 +45,7 @@ impl<'a> Screen<'a> {
             ui,
             role,
             enabled,
-            chat: false,
+            chat: matches!(role, Role::Chat),
             draft: String::new(),
             history: VecDeque::new(),
             unread: 0,
@@ -63,13 +64,14 @@ impl<'a> Screen<'a> {
 
     fn labels(&mut self) {
         let name = match (self.chat, self.role) {
+            (_, Role::Chat) => "DIRECT CHAT",
             (true, Role::Demo) => "CHAT · LOCAL PREVIEW",
             (true, _) => "CHAT",
             (_, Role::Sharing(_)) => "SHARING",
             (_, Role::Viewer) => "LIVE",
             (_, Role::Demo) => "LOCAL PREVIEW",
         };
-        self.title = format!(" xx   {name}   TLS 1.3");
+        self.title = format!(" xx   {name}   ·   TLS 1.3");
         if self.notice.is_empty() {
             if !self.chat && !self.stats.is_empty() {
                 self.title.push_str("   ");
@@ -81,7 +83,12 @@ impl<'a> Screen<'a> {
         }
         let sound_state = if self.speaker { "on" } else { "off" };
         self.footer = if self.chat {
-            " Enter send   Esc back   PgUp/PgDn history".to_owned()
+            let escape = if matches!(self.role, Role::Chat) {
+                "end"
+            } else {
+                "back"
+            };
+            format!(" Enter send   Esc {escape}")
         } else if !self.enabled {
             " q Disconnect   Peer supports screen sharing only".to_owned()
         } else {
@@ -100,7 +107,10 @@ impl<'a> Screen<'a> {
             self.footer.push_str("   q End");
         }
         if self.peer_mic {
-            self.footer.push_str("   Peer mic LIVE");
+            self.title.push_str("   Peer mic LIVE");
+        }
+        if self.chat {
+            self.footer.push_str("   PgUp/PgDn history");
         }
     }
 
@@ -108,13 +118,14 @@ impl<'a> Screen<'a> {
         self.labels();
         if self.chat {
             let s = self.ui.size()?;
-            let width = usize::from(s.cols.saturating_sub(1).max(1));
+            let width = usize::from(s.cols).saturating_sub(8).max(1);
             let rows = usize::from(s.rows.saturating_sub(3));
             let mut lines = Vec::new();
             // Only wrap messages that can be visible at this scroll position.
-            for message in self.history.iter().rev() {
+            for &(who, ref message) in self.history.iter().rev() {
                 let start = lines.len();
                 wrap(message, width, &mut lines);
+                lines[start].0 = who;
                 lines[start..].reverse();
                 if lines.len() >= rows.saturating_add(self.scroll) {
                     break;
@@ -123,10 +134,8 @@ impl<'a> Screen<'a> {
             self.scroll = self.scroll.min(lines.len().saturating_sub(rows));
             let mut visible: Vec<_> = lines.into_iter().skip(self.scroll).take(rows).collect();
             visible.reverse();
-            visible.resize(rows, String::new());
-            visible.push(format!("> {}", tail(&self.draft, width.saturating_sub(2))));
             self.ui
-                .session_panel(&visible, &self.title, &self.footer, true)
+                .chat_panel(&visible, &self.title, &self.footer, &self.draft)
         } else if let Role::Sharing(name) = self.role {
             self.ui.session_panel(
                 &[
@@ -136,7 +145,6 @@ impl<'a> Screen<'a> {
                 ],
                 &self.title,
                 &self.footer,
-                false,
             )
         } else {
             self.ui.session_bars(&self.title, &self.footer)
@@ -171,11 +179,11 @@ impl<'a> Screen<'a> {
         Ok(())
     }
 
-    fn save(&mut self, who: &str, text: &str) {
+    fn save(&mut self, who: &'static str, text: &str) {
         if self.history.len() == 64 {
             self.history.pop_front();
         }
-        self.history.push_back(format!("{who}  {text}"));
+        self.history.push_back((who, text.to_owned()));
     }
 
     fn edit(&mut self, c: char) {
@@ -193,28 +201,17 @@ impl<'a> Screen<'a> {
     }
 }
 
-fn wrap(s: &str, width: usize, lines: &mut Vec<String>) {
+fn wrap<'a>(s: &'a str, width: usize, lines: &mut Vec<(&'static str, &'a str)>) {
     let (mut start, mut used) = (0, 0);
     for (i, c) in s.char_indices() {
         let cells = c.width().unwrap_or(0);
         if used > 0 && used + cells > width {
-            lines.push(s[start..i].to_owned());
+            lines.push(("", &s[start..i]));
             (start, used) = (i, 0);
         }
         used += cells;
     }
-    lines.push(s[start..].to_owned());
-}
-
-fn tail(s: &str, width: usize) -> &str {
-    let mut used = 0;
-    for (i, c) in s.char_indices().rev() {
-        used += c.width().unwrap_or(0);
-        if used > width {
-            return &s[i + c.len_utf8()..];
-        }
-    }
-    s
+    lines.push(("", &s[start..]));
 }
 
 // The network draw callback and terminal controls share one task. Every display
@@ -294,11 +291,13 @@ pub async fn controls(
             }
         };
         let mut display = screen.borrow_mut();
+        let mut draft_changed = false;
         match event {
             Event::WindowResized(_) => {
                 local.redraw.send_replace(());
             }
             Event::Paste(text) if display.chat => {
+                draft_changed = true;
                 for c in text.chars() {
                     display.edit(if c.is_whitespace() { ' ' } else { c });
                     if display.draft.len() == comms::MAX_CHAT_BYTES {
@@ -309,6 +308,7 @@ pub async fn controls(
             Event::Key(k) => {
                 let toggle = k.kind == KeyEventKind::Press && k.modifiers.is_empty();
                 match k.code {
+                    KeyCode::Escape if matches!(display.role, Role::Chat) => return Ok(()),
                     KeyCode::Escape if display.chat => {
                         display.chat = false;
                         display.ui.clear_view()?;
@@ -339,6 +339,7 @@ pub async fn controls(
                     }
                     KeyCode::Backspace if display.chat => {
                         display.draft.pop();
+                        draft_changed = true;
                     }
                     KeyCode::PageUp | KeyCode::PageDown if display.chat => {
                         let rows = usize::from(display.ui.size()?.rows.saturating_sub(3).max(1));
@@ -351,13 +352,15 @@ pub async fn controls(
                     KeyCode::Char('u')
                         if display.chat && k.modifiers.contains(Modifiers::CONTROL) =>
                     {
-                        display.draft.clear()
+                        display.draft.clear();
+                        draft_changed = true;
                     }
                     KeyCode::Char(c)
                         if display.chat
                             && !k.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) =>
                     {
-                        display.edit(c)
+                        display.edit(c);
+                        draft_changed = true;
                     }
                     KeyCode::Function(2) | KeyCode::Char('m')
                         if enabled && toggle && !matches!(display.role, Role::Demo) =>
@@ -390,6 +393,11 @@ pub async fn controls(
             }
             _ => continue,
         }
-        display.refresh()?;
+        if draft_changed {
+            let display = &mut *display;
+            display.ui.chat_input(&display.draft)?;
+        } else {
+            display.refresh()?;
+        }
     }
 }

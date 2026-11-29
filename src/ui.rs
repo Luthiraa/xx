@@ -119,30 +119,82 @@ impl Ui {
         Ok(())
     }
 
-    pub fn session_panel(
-        &mut self,
-        lines: &[String],
-        title: &str,
-        footer: &str,
-        composing: bool,
-    ) -> Result<()> {
+    pub fn session_panel(&mut self, lines: &[String], title: &str, footer: &str) -> Result<()> {
         let s = self.size()?;
         write!(self.term, "\x1b[?25l{CLEAR}")?;
-        let mut cursor_column = 1;
         for (row, line) in lines
             .iter()
             .take(s.rows.saturating_sub(2).into())
             .enumerate()
         {
-            let (line, used) = fit_line(line, usize::from(s.cols.saturating_sub(1)));
+            let (line, _) = fit_line(line, usize::from(s.cols.saturating_sub(1)));
             write!(self.term, "\x1b[{};1H{line}", row + 2)?;
-            cursor_column = used + 1;
         }
         self.bar(s, title, footer)?;
-        if composing && s.rows >= 3 {
-            write!(self.term, "\x1b[{};{cursor_column}H\x1b[?25h", s.rows - 1)?;
-        }
         self.term.flush()?;
+        Ok(())
+    }
+
+    pub fn chat_panel(
+        &mut self,
+        lines: &[(&str, &str)],
+        title: &str,
+        footer: &str,
+        draft: &str,
+    ) -> Result<()> {
+        let s = self.size()?;
+        write!(self.term, "\x1b[?25l{CLEAR}")?;
+        let cols = usize::from(s.cols.saturating_sub(1));
+        if lines.is_empty() && s.rows >= 4 {
+            let hint = fit_line("  Connected. Type a message below.", cols).0;
+            write!(self.term, "\x1b[2;1H\x1b[2m{hint}{RESET}")?;
+        }
+        let start = usize::from(s.rows.saturating_sub(1)).saturating_sub(lines.len());
+        for (row, &(who, text)) in lines.iter().enumerate() {
+            let line = format!("{who:>4}  {text}");
+            let color = if who == "Peer" || who == "Demo" {
+                "\x1b[38;2;140;208;255m"
+            } else {
+                ""
+            };
+            write!(
+                self.term,
+                "\x1b[{};1H{color}{}{RESET}",
+                start + row,
+                fit_line(&line, cols).0
+            )?;
+        }
+        self.bar(s, title, footer)?;
+        self.write_draft(s, draft)?;
+        self.term.flush()?;
+        Ok(())
+    }
+
+    pub fn chat_input(&mut self, draft: &str) -> Result<()> {
+        self.write_draft(self.size()?, draft)?;
+        self.term.flush()?;
+        Ok(())
+    }
+
+    fn write_draft(&mut self, s: WindowSize, draft: &str) -> Result<()> {
+        if s.rows < 3 || s.cols < 4 {
+            return Ok(());
+        }
+        let mut cells = 0;
+        let mut start = draft.len();
+        for (i, c) in draft.char_indices().rev() {
+            cells += c.width().unwrap_or(0);
+            if cells > usize::from(s.cols.saturating_sub(4)) {
+                break;
+            }
+            start = i;
+        }
+        write!(
+            self.term,
+            "\x1b[{};1H\x1b[2K{MINT} › {RESET}{}\x1b[?25h",
+            s.rows - 1,
+            &draft[start..]
+        )?;
         Ok(())
     }
 

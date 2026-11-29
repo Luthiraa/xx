@@ -25,7 +25,7 @@ use ui::{Input, Ui};
 #[command(
     name = "xx",
     version,
-    about = "Live, end-to-end encrypted terminal pixel sharing"
+    about = "Private terminal chat, voice calls and screen sharing"
 )]
 struct Cli {
     #[arg(long, value_enum, global = true, default_value = "auto")]
@@ -35,6 +35,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Action {
+    /// Open a private chat with optional voice.
+    Chat(Listen),
     /// Select a terminal window and invite one viewer.
     Share(Share),
     /// Join using a private invitation from the hidden prompt or piped stdin.
@@ -59,18 +61,64 @@ struct Share {
     /// Select a window ID from xx windows.
     #[arg(long)]
     window: Option<String>,
-    /// Direct TCP listener.
-    #[arg(long, default_value = "0.0.0.0:0")]
-    listen: String,
-    /// Address to put in the invitation, HOST or HOST:PORT.
-    #[arg(long)]
-    advertise: Option<String>,
+    #[command(flatten)]
+    network: Listen,
     /// Maximum capture rate in frames per second (1–240).
     #[arg(long, default_value_t = capture::DEFAULT_FPS, value_parser = capture::parse_fps)]
     fps: u32,
     /// Maximum capture dimension in pixels.
     #[arg(long,default_value_t=1920,value_parser=clap::value_parser!(u32).range(64..=2560))]
     edge: u32,
+}
+
+#[derive(Args)]
+struct Listen {
+    /// Direct TCP listener.
+    #[arg(long, default_value = "0.0.0.0:0")]
+    listen: String,
+    /// Address to put in the invitation, HOST or HOST:PORT.
+    #[arg(long)]
+    advertise: Option<String>,
+}
+
+async fn invite(
+    ui: &mut Ui,
+    input: &mut Input,
+    network: Listen,
+    chat: bool,
+) -> Result<tokio_rustls::server::TlsStream<TcpStream>> {
+    let listener = TcpListener::bind(network.listen)
+        .await
+        .context("opening the direct TCP listener")?;
+    let address = peer::advertised(listener.local_addr()?, network.advertise.as_deref())?;
+    let host = if chat {
+        Host::chat(address)?
+    } else {
+        Host::new(address)?
+    };
+    let title = if chat {
+        "Invite someone to chat"
+    } else {
+        "Waiting for one viewer"
+    };
+    ui.page(title, &format!("  Send this invitation privately. The other person can join with xx join.\r\n\r\n{}\r\n\r\n  q  cancel", host.ticket.encode()))?;
+    tokio::select! {
+        result = host.accept(listener) => result,
+        quit = input.quit() => { quit?; Err(ui::Quit.into()) },
+    }
+}
+
+async fn chat_session(
+    ui: &mut Ui,
+    input: &mut Input,
+    tls: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+) -> Result<()> {
+    let (local, wire) = comms::chat_channels();
+    let screen = session::Screen::new(ui, session::Role::Chat, true)?;
+    tokio::select! {
+        result = comms::chat(tls, wire) => peer_ended(result),
+        result = session::controls(&screen, input, local) => result,
+    }
 }
 async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
     let id = if let Some(id) = o.window {
@@ -122,14 +170,8 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
             bounds.h
         )
     }
-    let ln = TcpListener::bind(o.listen)
-        .await
-        .context("opening the direct TCP listener")?;
-    let host = Host::new(peer::advertised(ln.local_addr()?, o.advertise.as_deref())?)?;
-    ui.page("Waiting for one viewer",&format!("  Send this invitation privately. Paste it into xx join on the other terminal.\r\n\r\n{}\r\n\r\n  q  cancel",host.ticket.encode()))?;
     let peer = tokio::select! {
-        result = host.accept(ln) => result?,
-        quit = input.quit() => return quit,
+        result = invite(ui, input, o.network, false) => result?,
         backend = &mut src.worker => return backend?,
     };
     let name = crop
@@ -188,7 +230,11 @@ async fn join(ui: &mut Ui, input: &mut Input, piped: Option<Invite>) -> Result<(
         &format!("  {}    q  cancel", invite.addr),
     )?;
     let peer = tokio::select! {r=async{let raw=timeout(Duration::from_secs(8),TcpStream::connect(&invite.addr)).await??;raw.set_nodelay(true)?;peer::connect(&invite,raw).await}=>r.context("connecting to sender")?,r=input.quit()=>return r};
-    watch(ui, input, peer, session::Role::Viewer).await
+    if peer.get_ref().1.alpn_protocol() == Some(peer::CHAT_PROTOCOL) {
+        chat_session(ui, input, peer).await
+    } else {
+        watch(ui, input, peer, session::Role::Viewer).await
+    }
 }
 fn wave_background(w: usize, h: usize) -> Frame {
     let mut row = [12, 21, 28].repeat(w);
@@ -293,30 +339,33 @@ async fn app(cli: Cli, piped: Option<Invite>) -> Result<()> {
         a
     } else {
         let labels = [
+            "Start a chat",
+            "Join with an invitation",
             "Share a window",
             "Share a pane",
-            "Join with an invitation",
             "Local pixel preview",
         ]
         .map(String::from);
-        match ui
-            .choose(&mut input, "Terminal pixel sharing", &labels)
-            .await?
-        {
-            i @ 0..=1 => {
+        match ui.choose(&mut input, "Chat and calls", &labels).await? {
+            0 => Cli::parse_from(["xx", "chat"]).cmd.unwrap(),
+            1 => Action::Join,
+            i @ 2..=3 => {
                 let mut args = vec!["xx", "share"];
-                if i == 1 {
+                if i == 3 {
                     args.push("--pane")
                 }
                 Cli::parse_from(args).cmd.unwrap()
             }
-            2 => Action::Join,
             _ => Action::Demo {
                 fps: capture::DEFAULT_FPS,
             },
         }
     };
     match action {
+        Action::Chat(network) => {
+            let tls = invite(&mut ui, &mut input, network, true).await?;
+            chat_session(&mut ui, &mut input, tls).await
+        }
         Action::Share(o) => share(&mut ui, &mut input, o).await,
         Action::Join => join(&mut ui, &mut input, piped).await,
         Action::Demo { fps } => demo(&mut ui, &mut input, fps).await,

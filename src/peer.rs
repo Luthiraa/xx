@@ -27,6 +27,7 @@ use tokio_rustls::{
 };
 
 const HANDSHAKE: Duration = Duration::from_secs(5);
+pub const CHAT_PROTOCOL: &[u8] = b"xx-chat/1";
 pub const COMMS_PROTOCOL: &[u8] = b"xx-pixels/4";
 pub const PIXEL_PROTOCOL: &[u8] = b"xx-pixels/3";
 pub const SCROLL_PROTOCOL: &[u8] = b"xx-pixels/2";
@@ -190,9 +191,16 @@ impl ServerCertVerifier for Pin {
 pub struct Host {
     pub ticket: Invite,
     tls: TlsAcceptor,
+    chat_only: bool,
 }
 impl Host {
     pub fn new(addr: String) -> Result<Self> {
+        Self::create(addr, false)
+    }
+    pub fn chat(addr: String) -> Result<Self> {
+        Self::create(addr, true)
+    }
+    fn create(addr: String, chat_only: bool) -> Result<Self> {
         let rcgen::CertifiedKey { cert, signing_key } =
             rcgen::generate_simple_self_signed(vec!["xx.local".into()])?;
         let mut key = [0; 32];
@@ -212,17 +220,22 @@ impl Host {
                     PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
                 )?;
         cfg.send_tls13_tickets = 0;
-        cfg.alpn_protocols = pixel_protocols();
+        cfg.alpn_protocols = if chat_only {
+            vec![CHAT_PROTOCOL.to_vec()]
+        } else {
+            pixel_protocols()
+        };
         Ok(Self {
             ticket,
             tls: TlsAcceptor::from(Arc::new(cfg)),
+            chat_only,
         })
     }
     pub async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         io: S,
     ) -> Result<server::TlsStream<S>> {
-        authenticate(self.tls.clone(), self.ticket.key, io).await
+        authenticate(self.tls.clone(), self.ticket.key, io, self.chat_only).await
     }
     pub async fn accept(&self, ln: TcpListener) -> Result<server::TlsStream<TcpStream>> {
         let mut candidates: JoinSet<Result<server::TlsStream<TcpStream>>> = JoinSet::new();
@@ -243,7 +256,7 @@ impl Host {
                     let (io, _) = incoming?;
                     if candidates.len() < 8 {
                         io.set_nodelay(true)?;
-                        candidates.spawn(authenticate(self.tls.clone(), self.ticket.key, io));
+                        candidates.spawn(authenticate(self.tls.clone(), self.ticket.key, io, self.chat_only));
                     }
                 }
             }
@@ -254,9 +267,14 @@ async fn authenticate<S: AsyncRead + AsyncWrite + Unpin>(
     tls: TlsAcceptor,
     key: [u8; 32],
     io: S,
+    chat_only: bool,
 ) -> Result<server::TlsStream<S>> {
     timeout(HANDSHAKE, async {
         let mut peer = tls.accept(io).await?;
+        ensure!(
+            !chat_only || peer.get_ref().1.alpn_protocol() == Some(CHAT_PROTOCOL),
+            "peer does not support chat invitations"
+        );
         let mut presented = [0; 32];
         peer.read_exact(&mut presented).await?;
         if !bool::from(key.ct_eq(&presented)) {
@@ -270,7 +288,9 @@ pub async fn connect<S: AsyncRead + AsyncWrite + Unpin>(
     ticket: &Invite,
     io: S,
 ) -> Result<client::TlsStream<S>> {
-    connect_with_protocols(ticket, io, pixel_protocols()).await
+    let mut protocols = pixel_protocols();
+    protocols.push(CHAT_PROTOCOL.to_vec());
+    connect_with_protocols(ticket, io, protocols).await
 }
 
 pub(crate) async fn connect_with_protocols<S: AsyncRead + AsyncWrite + Unpin>(
