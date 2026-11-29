@@ -5,7 +5,7 @@ chat privately with one person from your terminal. turn on voice when you want t
 
 <p><samp>messages and voice travel directly between the two devices over invitation-authenticated TLS 1.3. chat history stays in memory for the session. <a href="docs/GUIDE.md#direct-networking">connections and encryption</a></samp></p>
 
-<p><samp>install on both devices with a GitHub CLI login that can read this private repository. the installer verifies the release checksum.<br>
+<p><samp>install on both devices with a GitHub CLI login that can read this private repository. the installer verifies the release checksum. if the archive is unavailable, you can <a href="docs/GUIDE.md#build-from-source">build the same tag directly</a>.<br>
 macOS or Linux</samp></p>
 
 ```sh

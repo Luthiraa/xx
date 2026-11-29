@@ -34,20 +34,21 @@ The commands below use `xx` for an executable on your PATH. From the extracted f
 
 ### Build from source
 
-Build with Rust 1.88 or later and your platform’s native build tools. macOS uses Xcode Command Line Tools and the system SDK. Linux source builds need ALSA development headers and pkg-config. With Cargo installed, this command builds the tagged release and installs the executable in Cargo’s binary directory.
+Build with Rust 1.88 or later and your platform’s native build tools. Windows uses the MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. macOS uses Xcode Command Line Tools and the system SDK. Linux source builds need ALSA development headers and pkg-config. With Cargo installed, this command builds the tagged release and installs the executable in Cargo’s binary directory.
 
 ```sh
 cargo install --git https://github.com/Luthiraa/xx.git --tag v0.3.0 --locked xx
 ```
 
-To build in a local checkout instead, run the following commands.
+To try the tagged version alongside an existing install, clone the private repository into a new folder with your signed-in GitHub CLI, then build. The same commands work in PowerShell, macOS, and Linux.
 
 ```sh
+gh repo clone Luthiraa/xx xx-0.3.0 -- --branch v0.3.0 --depth 1
+cd xx-0.3.0
 cargo build --release --locked
-./target/release/xx
 ```
 
-On Windows, launch the local build with `.\target\release\xx.exe`.
+On the host, run `./target/release/xx chat` (PowerShell: `.\target\release\xx.exe chat`). On the second machine run the same executable with `join`, paste the host’s complete invitation, and press Enter. Using the executable path selects the version you just built even if an older xx is on your PATH.
 
 ## Run
 
