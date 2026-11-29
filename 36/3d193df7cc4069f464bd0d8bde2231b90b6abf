@@ -1,0 +1,29 @@
+src/comms.rs
+  s_fb10cd96446401::t_08d3ed006dde8d 20,160-167,176,187,191-192,202-203,213-214,235-236,248-249,334
+src/main.rs
+  s_fb10cd96446401::t_f7c0026c90a4d2 28,38-39,64-65,73-122,174,233-237,342-343,349-352,354,365-368
+src/peer.rs
+  s_fb10cd96446401::t_4afa26cc8f060f 30,194,198-203,223-227,231,238,259,270,274-277,291-293
+src/session.rs
+  s_fb10cd96446401::t_90ffa07c191a48 17,29,48,67,74,86-91,110-113,121,125,128,138,182,186,204,209,214,294,300,311,342,355-356,362-363,396-401
+src/tests.rs
+  s_fb10cd96446401::t_e7fbfc246cecd7 183-232
+src/ui.rs
+  s_fb10cd96446401::t_e435080e967d78 122,130,134-165,167-168,173-200
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "363d193df7cc4069f464bd0d8bde2231b90b6abf",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
