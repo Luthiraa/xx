@@ -1,0 +1,23 @@
+src/render.rs
+  s_fb10cd96446401::t_1e38a77b2c5729 653
+src/render/sixel.rs
+  s_fb10cd96446401::t_d0c6b38aba7190 190,193-194,265
+src/tests.rs
+  s_fb10cd96446401::t_1e38a77b2c5729 443
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "c887438d5724721d9f7ab8006df004c7d658f665",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
