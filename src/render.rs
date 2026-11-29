@@ -16,6 +16,16 @@ pub enum Mode {
     Sixel,
     Blocks,
 }
+fn windows_terminal() -> bool {
+    env::var_os("WT_SESSION").is_some()
+        && env::var_os("TMUX").is_none()
+        && env::var_os("STY").is_none()
+        && env::var_os("KITTY_WINDOW_ID").is_none()
+        && !matches!(
+            env::var("TERM_PROGRAM").as_deref(),
+            Ok("vscode" | "WezTerm" | "iTerm.app" | "Apple_Terminal" | "ghostty" | "mintty")
+        )
+}
 impl Mode {
     pub fn detect(self) -> Self {
         if self != Self::Auto {
@@ -34,7 +44,7 @@ impl Mode {
         ) {
             return Self::Iterm;
         }
-        if env::var_os("WT_SESSION").is_some() || term.contains("sixel") || term == "mlterm" {
+        if windows_terminal() || term.contains("sixel") || term == "mlterm" {
             return Self::Sixel;
         }
         Self::Blocks
@@ -99,9 +109,7 @@ impl Renderer {
                 && env::var_os("TMUX").is_none()
                 && env::var_os("STY").is_none(),
             scratch_frame: false,
-            windows_sixel: env::var_os("WT_SESSION").is_some()
-                && env::var_os("TMUX").is_none()
-                && env::var_os("STY").is_none(),
+            windows_sixel: windows_terminal(),
         }
     }
     pub fn window_size(&self, mut s: WindowSize) -> WindowSize {
