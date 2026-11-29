@@ -11,7 +11,7 @@ npm install -g xduet
 xduet --version
 ```
 
-The npm package provides both `xduet` and `xx`. Both launch the same native Rust binary and report `xx 0.3.1`. If you installed the previous npm package, run `npm uninstall --global @luthiraa/xx` before installing xduet so npm can replace the old `xx` command. To remove xduet, run `npm uninstall --global xduet`.
+The npm package provides both `xduet` and `xx`. Both launch the same native Rust binary. Check `xx --version` on both devices. UHD sharing requires v0.4.0 or later on each. If you installed the previous npm package, run `npm uninstall --global @luthiraa/xx` before installing xduet so npm can replace the old `xx` command. To remove xduet, run `npm uninstall --global xduet`.
 
 Supported builds are macOS 14+ on Apple Silicon and Intel, GNU/Linux on ARM64 and x86-64, and Windows x64. The Linux binaries require glibc 2.34 or later and the ALSA runtime (`libasound.so.2`). Wayland window sharing also needs a desktop portal, PipeWire and GStreamer. [Capture requirements](#capture-and-display)
 
@@ -22,23 +22,23 @@ The native installers download the archive for your system over HTTPS, verify it
 **macOS or Linux**
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Luthiraa/xx/v0.3.1/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/Luthiraa/xx/v0.4.0/scripts/install.sh | sh
 ```
 
 **Windows PowerShell**
 
 ```powershell
-& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/Luthiraa/xx/v0.3.1/scripts/install.ps1')))
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/Luthiraa/xx/v0.4.0/scripts/install.ps1')))
 ```
 
-Open a new terminal and run `xx --version`. For manual installation, choose your platform’s `.tgz`, verify it against `SHA256SUMS`, and unpack it with `tar -xzf`. Run `./package/xx` on macOS or Linux, or `.\package\xx.exe` in PowerShell. [Public v0.3.1 archives and checksums](https://github.com/Luthiraa/xx/tree/dist-v0.3.1)
+Open a new terminal and run `xx --version`. For manual installation, choose your platform’s `.tgz`, verify it against `SHA256SUMS`, and unpack it with `tar -xzf`. Run `./package/xx` on macOS or Linux, or `.\package\xx.exe` in PowerShell. [Public v0.4.0 archives and checksums](https://github.com/Luthiraa/xx/tree/dist-v0.4.0)
 
 ### Build from source
 
-Use Rust 1.88 or later. Windows needs the MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. macOS needs Xcode Command Line Tools. Linux needs ALSA development headers and pkg-config.
+Use Rust 1.88 or later and CMake. Install NASM for SIMD-accelerated x86-64 source builds. The distributed binaries include the image codec. Windows needs the MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. macOS needs Xcode Command Line Tools. Linux needs ALSA development headers and pkg-config.
 
 ```sh
-cargo install --git https://github.com/Luthiraa/xx.git --tag v0.3.1 --locked xx
+cargo install --git https://github.com/Luthiraa/xx.git --tag v0.4.0 --locked xx
 ```
 
 To run from a checkout, use `cargo run --locked -- chat` from the repository root. To install that build, use `cargo install --locked --path .`. The npm launcher lives in `npm/`. To pack it locally, run `npm pack` inside that directory.
@@ -96,7 +96,7 @@ A pane is a fixed rectangle in the preview. Reselect it after rearranging splits
 
 **Viewing from PowerShell.** Open a PowerShell tab in Windows Terminal 1.22 or later and run `xx demo`. Look for **SIXEL** in the header. This renders pixels inside the terminal. Make the window larger to fit more detail, or press **z** to read a particular part of a shared window. If the header says **Blocks**, the viewer is drawing with text characters. Start Windows Terminal with `wt` and run xx directly in that window. [Windows Terminal SIXEL support](https://devblogs.microsoft.com/commandline/windows-terminal-preview-1-22-release/)
 
-Windows Terminal uses up to 256 colors per image tile. When a shared window is too large to fit, the viewer averages each output pixel’s source area to keep thin strokes visible. Kitty can render changed image regions directly. iTerm2 and WezTerm receive inline PNG tiles. The block renderer uses four filtered samples per character and chooses a foreground, background and quadrant glyph to preserve edges. To select a renderer manually, use `xx join --renderer kitty|iterm|sixel|blocks`.
+Windows Terminal uses up to 256 colors per image tile. When a shared window is too large to fit, the viewer averages each output pixel’s source area to keep thin strokes visible. Kitty can render changed image regions directly. iTerm2 and WezTerm receive inline JPEG for video and PNG for lossless updates. The block renderer uses four filtered samples per character and chooses a foreground, background and quadrant glyph to preserve edges. To select a renderer manually, use `xx join --renderer kitty|iterm|sixel|blocks`.
 
 ## Direct networking
 
@@ -111,13 +111,32 @@ Replace the example address with your reachable address. The invitation pins the
 
 ## Performance
 
-Sharing defaults to a **1920-pixel maximum edge and 120 fps**. Capture preserves the window’s aspect ratio. The local preview renders a 1920 × 1080 animation through both encrypted endpoints. Run `xx share --fps 240` or `xx demo --fps 240` to request the highest rate. The sender accepts any ceiling from 1 to 240 fps. Actual frame rate depends on source activity, refresh rate, the connection and the receiving terminal. Full-screen video can require substantially more bandwidth than text. Use `--edge 1280` to reduce it.
+Sharing defaults to a **3840-pixel maximum edge and a 120 fps capture ceiling**. A 3840 × 2160 window can stream at native UHD. Smaller sources keep their native dimensions. Peers on earlier versions negotiate a maximum edge of 2560 pixels. The local preview renders a 1920 × 1080 animation through both encrypted endpoints. Run `xx share --fps 240` or `xx demo --fps 240` to request the highest rate. The sender accepts any ceiling from 1 to 240 fps. Actual frame rate depends on source activity, refresh rate, the connection and the receiving terminal. Full-screen video can require substantially more bandwidth than text. Use `--edge 1280` to reduce it.
 
-The endpoints negotiate their pixel format inside the pinned TLS 1.3 connection. For large changes, current peers use Zstandard. During scrolling, the sender identifies rows the viewer can reuse and sends replacement rows. For other motion, it can transmit differences inside changed tiles. All three paths preserve the original capture pixels exactly. Older peers can use the previous zlib formats.
+The peers negotiate pixel formats inside the pinned TLS 1.3 connection. In the default mode, text edits and scrolling use lossless updates. Broad photographic changes switch to quality-92 JPEG with full-resolution color (4:4:4). The sender and viewer process independent strips in parallel. After motion stops for 250 ms and pending frames are acknowledged, a lossless refresh restores the exact capture. Use `xx share --video` for continuous video or `xx share --lossless` for pixel-exact output throughout. Both modes support `--pane`.
 
 Capture keeps the newest unsent frame. The sender adjusts how many updates may await acknowledgements, up to 32. When large updates slow down, it gradually increases the limit again to avoid a burst of stale frames. The viewer can decrypt one update ahead while drawing.
 
 Native Kitty can move existing pixels during scrolling and apply corrections in the same terminal update. The block renderer and SIXEL with known cell dimensions repaint the cells covering changed regions. Windows Terminal can also copy existing cells when a scroll aligns with the image grid. Idle sessions exchange a heartbeat each second. A transfer may take longer than 12 seconds while bytes keep arriving. An uninterrupted 12-second stall ends the session.
+
+### UHD video
+
+The [side-by-side recording](media/uhd-share.mp4?raw=1) shows a 3840 × 2160, 60 fps film source and the live terminal receiver. FFmpeg fed decoded frames into the capture pipe. The sender and viewer ran over a local TLS 1.3 connection on one Apple Silicon Mac. The viewer ran in a pseudo-terminal. A headless xterm.js emulator with its image add-on and a native canvas decoded the actual terminal output. The recorder counted **353 image updates during 7.08 seconds of source playback** (49.9 fps). The two panels are scaled to fit the recording. The [received JPEG](media/received-4k.jpg?raw=1) preserves all 3840 × 2160 pixels.
+
+The separate release benchmark below starts with decoded frames in memory and measures frame publication through TLS, receiver decode and terminal command generation. It excludes desktop capture, physical network transit, terminal painting and display refresh. The iTerm results are medians of three runs at a 1:1 viewport. The Windows Terminal rows use its SIXEL grid on the same Mac.
+
+| Terminal output | Source | v0.3.1 | v0.4.0 |
+| --- | --- | ---: | ---: |
+| iTerm inline images | 1920 × 1080 | 81 fps | 319 fps |
+| iTerm inline images | 3840 × 2160 | Unsupported | 104 fps |
+| Windows Terminal SIXEL | 1920 × 1080 | 29 fps | 106 fps |
+| Windows Terminal SIXEL | 3840 × 2160 | Unsupported | 38 fps |
+
+The UHD iTerm run took about 9.6 ms per frame at the median and 10.5 ms at the 95th percentile. Motion frames averaged 1.71 MB and 45.1 dB sampled RGB PSNR against the source. That clip at 60 fps needs about **820 Mbit/s** before protocol overhead. For a slower link, reduce the capture size with `xx share --video --edge 1920`. The viewer header shows the actual frame rate and transfer rate.
+
+To repeat the benchmark, set `XX_MOTION_RGB` to a file containing at least twelve consecutive 3840 × 2160 packed RGB24 film frames and run `cargo test --release --locked movie_throughput -- --ignored --nocapture`. Use `XX_MOTION_WIDTH=1920` with 1080p input. Each run measures 48 sequentially delivered updates after warmup.
+
+Film excerpt from *Big Buck Bunny*, © copyright 2008, Blender Foundation / [www.bigbuckbunny.org](https://www.bigbuckbunny.org/). The recording uses the Sunflower 2160p60 rendering, trimmed and displayed side by side. [Original UHD download](https://download.blender.org/demo/movies/BBB/) · [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/)
 
 ### Chat input
 
