@@ -1,6 +1,6 @@
 use crate::{
     comms, peer,
-    pixels::{Frame, Patch, Rect},
+    pixels::{Content, Frame, Patch, Rect},
 };
 use anyhow::{Context, Result, ensure};
 use std::{collections::VecDeque, sync::Arc, time::Duration};
@@ -18,11 +18,13 @@ enum PixelFormat {
     Basic,
     Scroll,
     Zstd,
+    Uhd,
 }
 
 impl PixelFormat {
     fn negotiated(protocol: Option<&[u8]>) -> Self {
         match protocol {
+            Some(peer::UHD_PROTOCOL) => Self::Uhd,
             Some(peer::COMMS_PROTOCOL | peer::PIXEL_PROTOCOL) => Self::Zstd,
             Some(peer::SCROLL_PROTOCOL) => Self::Scroll,
             _ => Self::Basic,
@@ -180,6 +182,7 @@ pub async fn send<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     frames: Frames,
     selection: Option<(Rect, Rect)>,
     fps: u32,
+    content: Content,
     wire: comms::Wire,
     status: impl FnMut(String) -> Result<()>,
 ) -> Result<()> {
@@ -187,11 +190,11 @@ pub async fn send<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     let format = PixelFormat::negotiated(protocol);
     if peer::supports_comms(protocol) {
         comms::session(io, wire, |screen| {
-            send_pixels(screen, frames, selection, fps, format, status)
+            send_pixels(screen, frames, selection, fps, format, content, status)
         })
         .await
     } else {
-        send_pixels(io, frames, selection, fps, format, status).await
+        send_pixels(io, frames, selection, fps, format, content, status).await
     }
 }
 
@@ -201,15 +204,19 @@ async fn send_pixels(
     selection: Option<(Rect, Rect)>,
     fps: u32,
     format: PixelFormat,
+    content: Content,
     mut status: impl FnMut(String) -> Result<()>,
 ) -> Result<()> {
-    let mut encoder = if format == PixelFormat::Zstd {
-        crate::pixels::Encoder::with_zstd()?
-    } else {
-        crate::pixels::Encoder::new()
+    use crate::pixels::Encoder;
+    let mut encoder = match format {
+        PixelFormat::Uhd => Encoder::with_content(content)?,
+        PixelFormat::Zstd => Encoder::with_zstd()?,
+        _ => Encoder::new(),
     };
     let (mut input, mut out) = tokio::io::split(io);
     let mut previous = Arc::new(Frame::default());
+    let mut last_view = previous.rect();
+    let mut refresh_at = Instant::now();
     let mut flight = FrameWindow::new(fps);
     let (mut last_activity, mut last_tick) = (Instant::now(), Instant::now());
     let mut stats = Stats::default();
@@ -220,7 +227,8 @@ async fn send_pixels(
     tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     frames.mark_changed();
     loop {
-        tokio::select! {
+        let can_send = flight.pending.len() < flight.limit;
+        let patch = tokio::select! {
             result = input.read_u8() => {
                 last_activity = Instant::now();
                 match result? {
@@ -228,23 +236,25 @@ async fn send_pixels(
                     1 => flight.acknowledge(last_activity)?,
                     _ => anyhow::bail!("invalid viewer acknowledgement"),
                 }
+                continue;
             }
             _ = time::sleep_until(last_activity + TIMEOUT) => anyhow::bail!("viewer timed out"),
-            result = frames.changed(), if flight.pending.len() < flight.limit => {
+            result = frames.changed(), if can_send => {
                 result.context("capture source closed")?;
                 let Some(frame) = frames.borrow_and_update().clone() else { continue };
                 let view = if let Some((region, source)) = selection {
                     ensure!(frame.rect() == source, "source dimensions changed; select the pane again");
                     region
                 } else { frame.rect() };
-                if let Some(patch) = encoder.update(&frame, &previous, view, format != PixelFormat::Basic)? {
-                    let sent = Instant::now();
-                    patch.send(&mut out).await?;
-                    last_activity = Instant::now();
-                    stats.add(&patch);
-                    flight.note_sent(sent, patch.data.len());
-                    previous = frame;
-                }
+                let (frame, view) = fit_peer(frame, view, format)?;
+                let Some(patch) = encoder.update(&frame, &previous, view, format != PixelFormat::Basic)? else { continue };
+                previous = frame;
+                last_view = view;
+                patch
+            }
+            _ = time::sleep_until(refresh_at), if flight.pending.is_empty() && encoder.needs_refresh => {
+                if frames.has_changed()? { continue; }
+                encoder.refresh(&previous, last_view)?
             }
             _ = tick.tick() => {
                 timeout(TIMEOUT, async {
@@ -253,10 +263,42 @@ async fn send_pixels(
                 }).await??;
                 status(stats.label(last_tick.elapsed().as_secs_f64()))?;
                 last_tick = Instant::now();
+                continue;
             }
-        }
+        };
+        let sent = Instant::now();
+        patch.send(&mut out).await?;
+        last_activity = Instant::now();
+        refresh_at = last_activity + Duration::from_millis(250);
+        stats.add(&patch);
+        flight.note_sent(sent, patch.data.len());
     }
 }
+
+// Apply the previous protocol's limit to the selected pane, in its own coordinates.
+fn fit_peer(frame: Arc<Frame>, view: Rect, format: PixelFormat) -> Result<(Arc<Frame>, Rect)> {
+    let edge = view.w.max(view.h);
+    let limit = crate::pixels::LEGACY_MAX;
+    if format == PixelFormat::Uhd || edge <= limit {
+        return Ok((frame, view));
+    }
+    let pane = if view == frame.rect() {
+        frame
+    } else {
+        Arc::new(frame.crop(view)?)
+    };
+    let area = Rect {
+        x: 0,
+        y: 0,
+        w: (view.w * limit / edge).max(1),
+        h: (view.h * limit / edge).max(1),
+    };
+    Ok((
+        Arc::new(crate::render::resize(&pane, area.w, area.h, area)),
+        area,
+    ))
+}
+
 pub async fn view<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     io: tokio_rustls::client::TlsStream<S>,
     wire: comms::Wire,
@@ -285,10 +327,10 @@ async fn view_pixels(
     let mut reader = tokio::task::JoinSet::new();
     reader.spawn(async move {
         while let Ok(slot) = updates.reserve().await {
-            let patch = Patch::read(&mut input).await?;
+            let patch = Patch::read(&mut input, format == PixelFormat::Uhd).await?;
             if let Some(p) = &patch {
                 ensure!(
-                    (!p.zstd || format == PixelFormat::Zstd)
+                    (!p.zstd || matches!(format, PixelFormat::Zstd | PixelFormat::Uhd))
                         && (p.shift == 0 || format != PixelFormat::Basic),
                     "unnegotiated pixel format"
                 );
@@ -342,6 +384,26 @@ async fn view_pixels(
 mod tests {
     use super::*;
     use crate::voice;
+
+    #[test]
+    fn older_viewers_get_the_selected_pane_at_their_supported_size() -> Result<()> {
+        let f = Arc::new(Frame {
+            w: 3840,
+            h: 100,
+            rgb: vec![40; 3840 * 100 * 3],
+        });
+        let narrow: Rect = "3000,0,600,40".parse()?;
+        let (same, view) = fit_peer(f.clone(), narrow, PixelFormat::Zstd)?;
+        assert!(Arc::ptr_eq(&f, &same) && view == narrow);
+        let wide: Rect = "48,10,3072,60".parse()?;
+        let (small, view) = fit_peer(f.clone(), wide, PixelFormat::Zstd)?;
+        assert_eq!(view, small.rect());
+        assert_eq!((view.w, view.h), (2560, 50));
+        assert!(small.rgb.iter().all(|&v| v == 40));
+        let (uhd, view) = fit_peer(f.clone(), f.rect(), PixelFormat::Uhd)?;
+        assert!(Arc::ptr_eq(&f, &uhd) && view == f.rect());
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn missing_frame_bytes_time_out_even_while_sending_keepalives() -> Result<()> {
@@ -398,7 +460,7 @@ mod tests {
         tokio::select! {
             result = forward => anyhow::bail!("screen link ended: {result:?}"),
             result = tokio::io::copy(&mut from_viewer, &mut to_sender) => anyhow::bail!("return link ended: {result:?}"),
-            result = comms::session(sender, host_wire, |io| send_pixels(io, frames, None, 120, PixelFormat::Zstd, |_| Ok(()))) => anyhow::bail!("sender ended: {result:?}"),
+            result = comms::session(sender, host_wire, |io| send_pixels(io, frames, None, 120, PixelFormat::Zstd, Content::Auto, |_| Ok(()))) => anyhow::bail!("sender ended: {result:?}"),
             result = comms::session(viewer, viewer_wire, |io| view_pixels(io, PixelFormat::Zstd, viewer_ui.redraw.subscribe(), |received, patch, _| {
                 if patch.is_some() {
                     ensure!(received.rgb == frame.rgb, "corrupt frame");

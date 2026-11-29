@@ -1,11 +1,13 @@
 mod blocks;
 mod sample;
+pub(crate) use sample::resize;
 mod sixel;
 
 use crate::pixels::{Frame, Patch, Rect};
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use clap::ValueEnum;
+use rayon::prelude::*;
 use std::{env, io::Write};
 use termina::WindowSize;
 
@@ -96,6 +98,8 @@ pub struct Renderer {
     layout: Option<(WindowSize, usize, usize)>,
     buf: Vec<u8>,
     kitty_compose: bool,
+    kitty_scaled: bool,
+    kitty_remote: bool,
     scratch_frame: bool,
     windows_sixel: bool,
 }
@@ -111,6 +115,10 @@ impl Renderer {
                 && env::var_os("TMUX").is_none()
                 && env::var_os("STY").is_none(),
             scratch_frame: false,
+            kitty_scaled: false,
+            kitty_remote: ["SSH_CONNECTION", "SSH_TTY", "TMUX", "STY"]
+                .iter()
+                .any(|k| env::var_os(k).is_some()),
             windows_sixel: windows_terminal(),
         }
     }
@@ -186,12 +194,19 @@ impl Renderer {
         match self.mode {
             Mode::Kitty => {
                 self.buf.extend_from_slice(b"\x1b[?2026h");
-                if resized {
+                let (cw, ch) = cell(size);
+                let w = (b.w * cw).min(f.w);
+                let h = (b.h * ch).min(f.h);
+                let moving = patch.is_some_and(|p| p.jpeg);
+                let scaled = moving && (w, h) != (f.w, f.h);
+                let replace = resized || scaled != self.kitty_scaled;
+                self.kitty_scaled = scaled;
+                if replace {
                     self.scratch_frame = false;
                     move_to(&mut self.buf, 0, 0)?;
                 }
                 let scroll =
-                    patch.filter(|p| self.kitty_compose && !resized && p.zstd && p.shift != 0);
+                    patch.filter(|p| self.kitty_compose && !replace && p.zstd && p.shift != 0);
                 let corrections;
                 let repaint = if let Some(p) = scroll
                     && let Some(strips) = scroll_strips(p)
@@ -215,23 +230,76 @@ impl Renderer {
                     )?;
                     corrections = strips;
                     corrections.as_slice()
+                } else if replace {
+                    corrections = vec![f.rect()];
+                    corrections.as_slice()
                 } else {
                     regions
                 };
                 for &region in repaint {
+                    if moving {
+                        let view = Rect { x: 0, y: 0, w, h };
+                        let reduced;
+                        let image = if scaled {
+                            reduced = sample::resize(f, w, h, view);
+                            &reduced
+                        } else {
+                            f
+                        };
+                        let compressed;
+                        let pixels = if self.kitty_remote {
+                            compressed = image.encode(view)?;
+                            &compressed.data
+                        } else {
+                            &image.rgb
+                        };
+                        kitty_image(&mut self.buf, b, replace, view, pixels, self.kitty_remote)?;
+                        continue;
+                    }
                     let reencoded;
                     let pixels = match patch {
-                        Some(p) if !p.zstd && p.shift == 0 && p.r == region => &p.data,
+                        Some(p) if !p.zstd && !p.jpeg && p.shift == 0 && p.r == region => &p.data,
                         _ => {
                             reencoded = f.encode(region)?;
                             &reencoded.data
                         }
                     };
-                    kitty_image(&mut self.buf, b, resized, region, pixels)?;
+                    kitty_image(&mut self.buf, b, replace, region, pixels, true)?;
                 }
                 self.buf.extend_from_slice(b"\x1b[?2026l");
             }
-            Mode::Iterm => iterm(&mut self.buf, f, b, changed)?,
+            Mode::Iterm => {
+                if let Some(data) = patch.and_then(Patch::motion_image) {
+                    move_to(&mut self.buf, 0, 0)?;
+                    let (cw, ch) = cell(size);
+                    let (w, h) = (b.w * cw, b.h * ch);
+                    // A small terminal would decode the full UHD image again just to shrink it.
+                    // Keep the full canvas for zoom, and pass through 1:1 motion untouched.
+                    if size.pixel_width.is_some_and(|v| v > 0)
+                        && size.pixel_height.is_some_and(|v| v > 0)
+                        && w * 2 <= f.w
+                        && h * 2 <= f.h
+                    {
+                        let fitted = sample::resize(f, w, h, Rect { x: 0, y: 0, w, h });
+                        let jpeg = turbojpeg::compress(
+                            turbojpeg::Image {
+                                pixels: &fitted.rgb[..],
+                                width: w,
+                                height: h,
+                                pitch: w * 3,
+                                format: turbojpeg::PixelFormat::RGB,
+                            },
+                            95,
+                            turbojpeg::Subsamp::None,
+                        )?;
+                        inline_image(&mut self.buf, b.w, b.h, &jpeg)?;
+                    } else {
+                        inline_image(&mut self.buf, b.w, b.h, data)?;
+                    }
+                } else {
+                    iterm(&mut self.buf, f, b, changed)?;
+                }
+            }
             Mode::Sixel => {
                 let (cw, ch) = cell(size);
                 let known_cells = size.pixel_width.map(usize::from)
@@ -263,15 +331,33 @@ impl Renderer {
                     } else {
                         (cells.w, cells.h)
                     };
-                    for tile in cells.tiles(tw, th) {
-                        move_to(&mut self.buf, tile.x, tile.y)?;
+                    let draw = |out: &mut Vec<u8>, tile: Rect| -> std::io::Result<()> {
+                        move_to(out, tile.x, tile.y)?;
                         let area = Rect {
                             x: tile.x * cw,
                             y: tile.y * ch,
                             w: tile.w * cw,
                             h: tile.h * ch,
                         };
-                        sixel::draw(&mut self.buf, f, b.w * cw, b.h * ch, area)?;
+                        sixel::draw(out, f, b.w * cw, b.h * ch, area)
+                    };
+                    if (cells.w > tw || cells.h > th) && cells.w * cw * cells.h * ch >= 160_000 {
+                        let tiles: Vec<_> = cells.tiles(tw, th).collect();
+                        let rasters: Result<Vec<_>> = tiles
+                            .par_iter()
+                            .map(|&tile| {
+                                let mut buf = Vec::new();
+                                draw(&mut buf, tile)?;
+                                Ok(buf)
+                            })
+                            .collect();
+                        for raster in rasters? {
+                            self.buf.extend_from_slice(&raster);
+                        }
+                    } else {
+                        for tile in cells.tiles(tw, th) {
+                            draw(&mut self.buf, tile)?;
+                        }
                     }
                 }
             }
@@ -286,6 +372,19 @@ impl Renderer {
         out.write_all(&self.buf)?;
         Ok(resized)
     }
+}
+
+fn inline_image(out: &mut Vec<u8>, w: usize, h: usize, image: &[u8]) -> Result<()> {
+    write!(
+        out,
+        "\x1b]1337;File=inline=1;width={w};height={h};size={};preserveAspectRatio=0:",
+        image.len()
+    )?;
+    let start = out.len();
+    out.resize(start + image.len().div_ceil(3) * 4, 0);
+    STANDARD.encode_slice(image, &mut out[start..])?;
+    out.push(7);
+    Ok(())
 }
 
 fn iterm(out: &mut Vec<u8>, f: &Frame, b: Rect, changed: Rect) -> Result<()> {
@@ -308,6 +407,7 @@ fn iterm(out: &mut Vec<u8>, f: &Frame, b: Rect, changed: Rect) -> Result<()> {
         }
     }
     let mut rgb = Vec::new();
+    let mut image = Vec::new();
     for row in changed_cells.y / tile_h..bottom.div_ceil(tile_h) {
         let y = row * tile_h;
         let h = tile_h.min(b.h - y);
@@ -322,19 +422,15 @@ fn iterm(out: &mut Vec<u8>, f: &Frame, b: Rect, changed: Rect) -> Result<()> {
             };
             let data = f.region_pixels(area, &mut rgb);
             write!(out, "\x1b[{};{}H", b.y + y + 1, b.x + x + 1)?;
-            write!(
-                out,
-                "\x1b]1337;File=inline=1;width={w};height={h};preserveAspectRatio=0:"
-            )?;
-            let mut encoded = base64::write::EncoderWriter::new(&mut *out, &STANDARD);
-            let mut png = png::Encoder::new(&mut encoded, area.w as u32, area.h as u32);
+            image.clear();
+            let mut png = png::Encoder::new(&mut image, area.w as u32, area.h as u32);
             png.set_color(png::ColorType::Rgb);
             png.set_depth(png::BitDepth::Eight);
             png.set_compression(png::Compression::Fastest);
             let mut writer = png.write_header()?;
             writer.write_image_data(data)?;
             writer.finish()?;
-            encoded.finish()?.push(7);
+            inline_image(out, w, h, &image)?;
         }
     }
     Ok(())
@@ -463,13 +559,21 @@ fn sixel_copy(b: Rect, f: &Frame, p: &Patch) -> Option<(String, Vec<Rect>)> {
     ))
 }
 
-fn kitty_image(out: &mut Vec<u8>, bounds: Rect, root: bool, r: Rect, pixels: &[u8]) -> Result<()> {
+fn kitty_image(
+    out: &mut Vec<u8>,
+    bounds: Rect,
+    root: bool,
+    r: Rect,
+    pixels: &[u8],
+    compressed: bool,
+) -> Result<()> {
     let mut cmd = if root {
         format!("a=T,i={ID},p=1,c={},r={},C=1", bounds.w, bounds.h)
     } else {
         format!("a=f,i={ID},r=1,x={},y={}", r.x, r.y)
     };
-    cmd += &format!(",f=24,o=z,s={},v={},", r.w, r.h);
+    let compression = if compressed { ",o=z" } else { "" };
+    cmd += &format!(",f=24{compression},s={},v={},", r.w, r.h);
     let mut chunks = pixels.chunks(3072).peekable();
     while let Some(chunk) = chunks.next() {
         write!(
@@ -545,8 +649,10 @@ mod tests {
                     let x = col.parse::<usize>()? - 1 - bounds.x;
                     let y = row.parse::<usize>()? - 1 - bounds.y;
                     let (cols, command) = command.split_once(";height=").unwrap();
-                    let (rows, data) = command.split_once(";preserveAspectRatio=0:").unwrap();
+                    let (rows, command) = command.split_once(";size=").unwrap();
+                    let (size, data) = command.split_once(";preserveAspectRatio=0:").unwrap();
                     let data = STANDARD.decode(data.strip_suffix('\x07').unwrap())?;
+                    assert_eq!(data.len(), size.parse::<usize>()?);
                     let mut png = png::Decoder::new(Cursor::new(data)).read_info()?;
                     let mut rgb = vec![0; png.output_buffer_size().unwrap()];
                     let info = png.next_frame(&mut rgb)?;

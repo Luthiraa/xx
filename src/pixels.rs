@@ -3,7 +3,10 @@ use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncode
 use std::io::Write;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 
-pub const MAX: usize = 2560;
+mod motion;
+pub const MAX: usize = 3840;
+pub const LEGACY_MAX: usize = 2560;
+const JPEG_FLAG: u32 = 1 << 27;
 const SCROLL_FLAG: u32 = 1 << 31;
 const ZSTD_FLAG: u32 = 1 << 30;
 const TILE_FLAG: u32 = 1 << 29;
@@ -97,7 +100,6 @@ impl Frame {
         }
         packed
     }
-    #[cfg(test)]
     pub fn crop(&self, r: Rect) -> Result<Self> {
         ensure!(
             r.inside(self.w, self.h),
@@ -195,6 +197,9 @@ impl Frame {
             self.w = p.w;
             self.h = p.h;
             self.rgb.resize(p.w * p.h * 3, 0);
+        }
+        if p.jpeg {
+            return motion::decode(p, self);
         }
         let bytes = r.w * r.h * 3;
         if let Some(filter) = p.tiles {
@@ -546,15 +551,26 @@ impl HdEncoder {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Content {
+    Auto,
+    Video,
+    Lossless,
+}
+
 pub struct Encoder {
     zlib: ZlibEncoder<Vec<u8>>,
     hd: Option<HdEncoder>,
+    content: Content,
+    pub needs_refresh: bool,
 }
 impl Encoder {
     pub fn new() -> Self {
         Self {
             zlib: ZlibEncoder::new(Vec::new(), Compression::fast()),
             hd: None,
+            content: Content::Lossless,
+            needs_refresh: false,
         }
     }
 
@@ -566,6 +582,18 @@ impl Encoder {
             }),
             ..Self::new()
         })
+    }
+
+    pub fn with_content(content: Content) -> Result<Self> {
+        Ok(Self {
+            content,
+            ..Self::with_zstd()?
+        })
+    }
+
+    pub fn refresh(&mut self, frame: &Frame, view: Rect) -> Result<Patch> {
+        self.needs_refresh = false;
+        self.patch(frame, view, view, None, 0)
     }
 
     pub fn update(
@@ -584,8 +612,27 @@ impl Encoder {
         };
         let previous = (frame.rect() == previous.rect()).then_some(previous);
         let shift = previous
-            .filter(|_| allow_scroll)
+            .filter(|_| allow_scroll && self.content != Content::Video)
             .map_or(0, |old| scroll_shift(frame, old, area));
+        let video = match self.content {
+            Content::Lossless => false,
+            Content::Video => true,
+            Content::Auto => {
+                shift == 0
+                    && area.w * area.h >= 65536
+                    && area.w * area.h * 2 >= view.w * view.h
+                    && motion::photographic_change(frame, previous, area, self.needs_refresh)
+            }
+        };
+        if video {
+            let patch = motion::encode(frame, view)?;
+            self.needs_refresh = true;
+            return Ok(Some(patch));
+        }
+        // A lossless delta must never use a lossy frame as its reference.
+        if self.needs_refresh {
+            return self.refresh(frame, view).map(Some);
+        }
         self.patch(frame, view, area, previous, shift).map(Some)
     }
 
@@ -606,6 +653,7 @@ impl Encoder {
                 ..area
             },
             shift,
+            jpeg: false,
             zstd: false,
             tiles: None,
             data: Vec::new(),
@@ -660,10 +708,15 @@ pub struct Patch {
     pub r: Rect,
     pub shift: i16,
     pub zstd: bool,
+    pub jpeg: bool,
     tiles: Option<TileFilter>,
     pub data: Vec<u8>,
 }
 impl Patch {
+    pub fn motion_image(&self) -> Option<&[u8]> {
+        motion::image(self)
+    }
+
     pub fn changed_tiles(&self) -> Option<impl Iterator<Item = Rect> + '_> {
         self.tiles.map(|_| {
             self.r
@@ -680,6 +733,9 @@ impl Patch {
     pub async fn send(&self, out: &mut (impl AsyncWrite + Unpin)) -> Result<()> {
         let mut head = [0; 18];
         let mut flags = if self.shift == 0 { 0 } else { SCROLL_FLAG };
+        if self.jpeg {
+            flags |= JPEG_FLAG;
+        }
         if self.zstd {
             flags |= ZSTD_FLAG;
         }
@@ -705,13 +761,19 @@ impl Patch {
         tokio::time::timeout(crate::stream::TIMEOUT, out.flush()).await??;
         Ok(())
     }
-    pub async fn read(input: &mut (impl AsyncRead + Unpin)) -> Result<Option<Self>> {
+    pub async fn read(input: &mut (impl AsyncRead + Unpin), uhd: bool) -> Result<Option<Self>> {
         let mut prefix = [0; 4];
         crate::stream::read_bytes(input, &mut prefix).await?;
         let header = u32::from_be_bytes(prefix);
         if header == 0 {
             return Ok(None);
         }
+        let jpeg = header & JPEG_FLAG != 0;
+        let limit = if uhd { MAX } else { LEGACY_MAX };
+        ensure!(
+            !jpeg || uhd && header & (SCROLL_FLAG | ZSTD_FLAG | TILE_FLAG | SPATIAL_FLAG) == 0,
+            "invalid motion frame flags"
+        );
         let zstd = header & ZSTD_FLAG != 0;
         let tiles = header & TILE_FLAG != 0;
         let spatial = header & SPATIAL_FLAG != 0;
@@ -720,15 +782,16 @@ impl Patch {
             !tiles || zstd && header & SCROLL_FLAG == 0,
             "invalid tile flags"
         );
-        let n = (header & !(SCROLL_FLAG | ZSTD_FLAG | TILE_FLAG | SPATIAL_FLAG)) as usize;
-        ensure!(n > 0 && n <= MAX * MAX * 4, "invalid frame size");
+        let n =
+            (header & !(SCROLL_FLAG | ZSTD_FLAG | TILE_FLAG | SPATIAL_FLAG | JPEG_FLAG)) as usize;
+        ensure!(n > 0 && n <= limit * limit * 4, "invalid frame size");
         let mut head = [0; 12];
         crate::stream::read_bytes(input, &mut head).await?;
         let [w, h, x, y, rw, rh] =
             std::array::from_fn(|i| u16::from_be_bytes([head[2 * i], head[2 * i + 1]]) as usize);
         let r = Rect { x, y, w: rw, h: rh };
         ensure!(
-            w <= MAX && h <= MAX && r.inside(w, h),
+            w <= limit && h <= limit && r.inside(w, h) && (!jpeg || (rw, rh) == (w, h)),
             "invalid frame geometry"
         );
         let bytes = rw * rh * 3;
@@ -758,6 +821,7 @@ impl Patch {
             h,
             r,
             shift,
+            jpeg,
             zstd,
             tiles: tiles.then_some(if spatial {
                 TileFilter::Spatial
@@ -788,7 +852,46 @@ mod tests {
     async fn round_trip(p: &Patch) -> Result<Patch> {
         let mut wire = Vec::new();
         p.send(&mut wire).await?;
-        Ok(Patch::read(&mut wire.as_slice()).await?.unwrap())
+        Ok(Patch::read(&mut wire.as_slice(), true).await?.unwrap())
+    }
+
+    #[tokio::test]
+    async fn motion_strips_form_one_jpeg_and_lossless_updates_restore_every_pixel() -> Result<()> {
+        let f = Frame {
+            w: 521,
+            h: 409,
+            rgb: (0..521 * 409)
+                .flat_map(|i| {
+                    let v = (i % 521 + i / 521) as u8;
+                    [v, v.wrapping_mul(3), v.wrapping_add(67)]
+                })
+                .collect(),
+        };
+        let view: Rect = "9,8,501,385".parse()?;
+        let pane = f.crop(view)?;
+        let mut encoder = Encoder::with_content(Content::Auto)?;
+        let first = encoder.update(&f, &Frame::default(), view, true)?.unwrap();
+        assert!(first.jpeg && encoder.needs_refresh);
+        let mut wire = Vec::new();
+        first.send(&mut wire).await?;
+        assert!(Patch::read(&mut wire.as_slice(), false).await.is_err());
+        let mut patch = round_trip(&first).await?;
+        let mut canvas = Frame::default();
+        canvas.apply(&patch)?;
+        let independent =
+            turbojpeg::decompress(patch.motion_image().unwrap(), turbojpeg::PixelFormat::RGB)?;
+        assert_eq!((independent.width, independent.height), (pane.w, pane.h));
+        assert_eq!(canvas.rgb, independent.pixels);
+        assert_ne!(canvas.rgb, pane.rgb);
+        let mut text = f.clone();
+        text.rgb[(20 * f.w + 15) * 3] ^= 127;
+        let edit = encoder.update(&text, &f, view, true)?.unwrap();
+        assert_eq!(edit.r, pane.rect());
+        canvas.apply(&edit)?;
+        assert!(!encoder.needs_refresh && canvas.rgb == text.crop(view)?.rgb);
+        patch.data[..4].copy_from_slice(&u32::MAX.to_be_bytes());
+        assert!(canvas.apply(&patch).is_err());
+        Ok(())
     }
 
     #[test]

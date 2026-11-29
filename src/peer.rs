@@ -28,16 +28,22 @@ use tokio_rustls::{
 
 const HANDSHAKE: Duration = Duration::from_secs(5);
 pub const CHAT_PROTOCOL: &[u8] = b"xx-chat/1";
+pub const UHD_PROTOCOL: &[u8] = b"xx-pixels/5";
 pub const COMMS_PROTOCOL: &[u8] = b"xx-pixels/4";
 pub const PIXEL_PROTOCOL: &[u8] = b"xx-pixels/3";
 pub const SCROLL_PROTOCOL: &[u8] = b"xx-pixels/2";
 fn pixel_protocols() -> Vec<Vec<u8>> {
-    [COMMS_PROTOCOL, PIXEL_PROTOCOL, SCROLL_PROTOCOL]
-        .map(<[u8]>::to_vec)
-        .into()
+    [
+        UHD_PROTOCOL,
+        COMMS_PROTOCOL,
+        PIXEL_PROTOCOL,
+        SCROLL_PROTOCOL,
+    ]
+    .map(<[u8]>::to_vec)
+    .into()
 }
 pub fn supports_comms(protocol: Option<&[u8]>) -> bool {
-    protocol == Some(COMMS_PROTOCOL)
+    matches!(protocol, Some(COMMS_PROTOCOL | UHD_PROTOCOL))
 }
 
 #[derive(Clone)]

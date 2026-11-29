@@ -1,6 +1,6 @@
 [package]
 name = "xx"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Direct, end-to-end encrypted terminal chat, voice and screen sharing"
@@ -21,7 +21,10 @@ clap = { version = "4", features = ["derive"] }
 cpal = "0.16"
 speexdsp-resampler = "0.1"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+memchr = "2"
 png = "0.18"
+rayon = "1.11"
+turbojpeg = { version = "1.5", default-features = false, features = ["cmake"] }
 rcgen = { version = "0.14", default-features = false, features = ["ring"] }
 ring = "0.17"
 subtle = "2"

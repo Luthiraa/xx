@@ -45,6 +45,7 @@ def collect(target, output):
     workspace_notices = {}
     with output.open("wb") as out:
         out.write(b"Third-party license and notice files from the xx release build.\n")
+        out.write(b"This software is based in part on the work of the Independent JPEG Group.\n")
         for package, root in sorted(crates.items()):
             notices = sorted(p for p in root.rglob("*") if NOTICE.match(p.name) and p.is_file())
             if not notices:

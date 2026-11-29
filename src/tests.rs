@@ -15,8 +15,10 @@ fn wave(t: f64) -> Frame {
 fn high_refresh_cli() {
     assert!(matches!(
         Cli::try_parse_from(["xx", "share"]).unwrap().cmd,
-        Some(Action::Share(Share { edge: 1920, .. }))
+        Some(Action::Share(Share { edge: 3840, .. }))
     ));
+    assert!(Cli::try_parse_from(["xx", "share", "--edge", "3841"]).is_err());
+    assert!(Cli::try_parse_from(["xx", "share", "--video", "--lossless"]).is_err());
     for command in ["share", "demo"] {
         for (args, expected) in [
             (vec![], 120),
@@ -91,7 +93,7 @@ async fn scroll_prediction_is_lossless_in_both_directions() -> Result<()> {
         assert!(patch.data.len() < legacy.data.len() / 4);
         let mut wire = Vec::new();
         patch.send(&mut wire).await?;
-        let p = Patch::read(&mut &wire[..]).await?.unwrap();
+        let p = Patch::read(&mut &wire[..], false).await?.unwrap();
         assert!(Frame::default().apply(&p).is_err());
         canvas.apply(&p)?;
         assert_eq!(canvas.rgb, next.crop(pane)?.rgb);
@@ -110,7 +112,7 @@ async fn scroll_prediction_is_lossless_in_both_directions() -> Result<()> {
         assert_eq!(actual, raw);
         // An invalid displacement is rejected before the payload reaches the decoder.
         wire[16..18].copy_from_slice(&i16::MIN.to_be_bytes());
-        assert!(Patch::read(&mut &wire[..]).await.is_err());
+        assert!(Patch::read(&mut &wire[..], false).await.is_err());
     }
     Ok(())
 }
@@ -278,6 +280,7 @@ async fn encrypted_crop_and_disconnect() -> Result<()> {
             rx,
             Some((crop, bounds)),
             60,
+            Content::Auto,
             comms::channels(Screen).1,
             |_| Ok(()),
         ));
@@ -315,6 +318,39 @@ async fn encrypted_crop_and_disconnect() -> Result<()> {
     }
     Ok(())
 }
+#[tokio::test(start_paused = true)]
+async fn paused_video_restores_the_exact_frame_without_another_capture() -> Result<()> {
+    let source = Arc::new(wave(0.));
+    let (_capture, frames) = channel::channel(Some(source.clone()));
+    let (server, client) = connected_pair(peer::UHD_PROTOCOL).await?;
+    let sender = tokio::spawn(stream::send(
+        server,
+        frames,
+        None,
+        120,
+        Content::Video,
+        comms::channels(Screen).1,
+        |_| Ok(()),
+    ));
+    let mut seen = 0;
+    let result = stream::view(client, comms::channels(Screen).1, |frame, patch, _| {
+        if let Some(p) = patch {
+            seen += 1;
+            if seen == 1 {
+                assert!(p.jpeg);
+            } else {
+                assert!(!p.jpeg && frame.rgb == source.rgb);
+                anyhow::bail!("refreshed");
+            }
+        }
+        Ok(())
+    })
+    .await;
+    sender.abort();
+    assert_eq!(result.unwrap_err().to_string(), "refreshed");
+    Ok(())
+}
+
 #[tokio::test]
 async fn slow_viewer_skips_stale_frames() -> Result<()> {
     let f = wave(0.);
@@ -325,12 +361,13 @@ async fn slow_viewer_skips_stale_frames() -> Result<()> {
         rx,
         None,
         60,
+        Content::Auto,
         comms::channels(Screen).1,
         |_| Ok(()),
     ));
     let mut canvas = Frame::default();
     for i in 1..=2 {
-        canvas.apply(&Patch::read(&mut b).await?.unwrap())?;
+        canvas.apply(&Patch::read(&mut b, false).await?.unwrap())?;
         tx.send_replace(Some(Arc::new(wave(f64::from(i)))));
     }
     let latest = wave(7.);
@@ -342,7 +379,7 @@ async fn slow_viewer_skips_stale_frames() -> Result<()> {
     );
     b.write_u8(1).await?;
     b.flush().await?;
-    canvas.apply(&Patch::read(&mut b).await?.unwrap())?;
+    canvas.apply(&Patch::read(&mut b, false).await?.unwrap())?;
     assert_eq!(canvas.rgb, latest.rgb);
     drop(b);
     assert!(server.await?.is_err());
@@ -475,9 +512,15 @@ async fn encrypted_chat_and_voice_during_an_idle_share() -> Result<()> {
     let (mut host_ui, host_wire) = comms::channels(Screen);
     let (mut viewer_ui, viewer_wire) = comms::channels(Screen);
     let mut sender = tokio::task::JoinSet::new();
-    sender.spawn(stream::send(server, frames, None, 120, host_wire, |_| {
-        Ok(())
-    }));
+    sender.spawn(stream::send(
+        server,
+        frames,
+        None,
+        120,
+        Content::Auto,
+        host_wire,
+        |_| Ok(()),
+    ));
     let (paint, mut painted) = tokio::sync::mpsc::unbounded_channel();
     let mut viewer = tokio::task::JoinSet::new();
     viewer.spawn(stream::view(client, viewer_wire, move |f, p, _| {
@@ -536,6 +579,7 @@ async fn hd_cursor_latency() -> Result<()> {
         rx,
         None,
         120,
+        Content::Auto,
         comms::channels(Screen).1,
         |_| Ok(()),
     ));
@@ -579,6 +623,99 @@ async fn hd_cursor_latency() -> Result<()> {
         ((samples[49] + samples[50]) / 2).as_micros(),
         samples[94].as_micros(),
         bytes / samples.len()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "release benchmark: set XX_MOTION_RGB to consecutive packed RGB frames"]
+async fn movie_throughput() -> Result<()> {
+    use std::io::Read;
+    let w: usize = std::env::var("XX_MOTION_WIDTH")
+        .unwrap_or_else(|_| "3840".into())
+        .parse()?;
+    let h = w * 9 / 16;
+    let mut input = std::fs::File::open(std::env::var("XX_MOTION_RGB")?)?;
+    let mut source = Vec::new();
+    for _ in 0..12 {
+        let mut rgb = vec![0; w * h * 3];
+        input.read_exact(&mut rgb)?;
+        source.push(Arc::new(Frame { w, h, rgb }));
+    }
+    let legacy = std::env::var_os("XX_MOTION_LEGACY").is_some();
+    let protocol = if legacy {
+        peer::COMMS_PROTOCOL
+    } else {
+        peer::UHD_PROTOCOL
+    };
+    let (server, client) = connected_pair(protocol).await?;
+    let (tx, rx) = channel::channel(Some(source[0].clone()));
+    let sender = tokio::spawn(stream::send(
+        server,
+        rx,
+        None,
+        120,
+        Content::Auto,
+        comms::channels(Screen).1,
+        |_| Ok(()),
+    ));
+    let size = termina::WindowSize {
+        cols: (w / 10) as u16,
+        rows: (h / 20 + 2) as u16,
+        pixel_width: Some(w as u16),
+        pixel_height: Some((h + 40) as u16),
+    };
+    let mode = match std::env::var("XX_MOTION_RENDERER").as_deref() {
+        Ok("sixel") => Mode::Sixel,
+        Ok("kitty") => Mode::Kitty,
+        _ => Mode::Iterm,
+    };
+    let mut renderer = render::Renderer::new(mode);
+    let mut output = Vec::new();
+    let mut sizes = Vec::new();
+    let mut samples = Vec::new();
+    let mut start = Instant::now();
+    let mut index = 0;
+    let mut jpeg = 0;
+    let mut error = 0_u64;
+    let viewer = stream::view(client, comms::channels(Screen).1, |frame, patch, _| {
+        let Some(p) = patch else { return Ok(()) };
+        output.clear();
+        renderer.draw(&mut output, size, frame, Some(p))?;
+        let elapsed = start.elapsed();
+        ensure!((frame.w, frame.h) == (w, h), "resolution changed");
+        if index >= 4 {
+            samples.push(elapsed);
+            sizes.push(p.data.len());
+            jpeg += usize::from(p.jpeg);
+            let reference = &source[index % source.len()].rgb;
+            for i in (0..reference.len()).step_by(499) {
+                let diff = i32::from(frame.rgb[i]) - i32::from(reference[i]);
+                error += (diff * diff) as u64;
+            }
+        }
+        if samples.len() >= 48 {
+            anyhow::bail!("benchmark complete");
+        }
+        index += 1;
+        start = Instant::now();
+        tx.send_replace(Some(source[index % source.len()].clone()));
+        Ok(())
+    });
+    let result = timeout(Duration::from_secs(90), viewer).await?;
+    sender.abort();
+    assert_eq!(result.unwrap_err().to_string(), "benchmark complete");
+    let fps = samples.len() as f64 / samples.iter().sum::<Duration>().as_secs_f64();
+    samples.sort_unstable();
+    let mse = error as f64 / ((w * h * 3).div_ceil(499) * samples.len()) as f64;
+    assert!(mse < 64., "pixel error {mse}");
+    println!(
+        "{w}x{h} TLS to {mode:?} output, {fps:.1} fps sequential, median {:.2} ms, p95 {:.2} ms, {} bytes/frame, {jpeg}/{} JPEG frames, {:.1} dB RGB PSNR",
+        samples[24].as_secs_f64() * 1e3,
+        samples[45].as_secs_f64() * 1e3,
+        sizes.iter().sum::<usize>() / sizes.len(),
+        samples.len(),
+        10. * (255_f64.powi(2) / mse).log10()
     );
     Ok(())
 }

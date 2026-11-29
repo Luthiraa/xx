@@ -11,7 +11,7 @@ mod voice;
 use anyhow::{Context, Result, ensure};
 use clap::{Args, Parser, Subcommand};
 use peer::{Host, Invite};
-use pixels::{Frame, Rect};
+use pixels::{Content, Frame, Rect};
 use render::Mode;
 use std::{io::IsTerminal, sync::Arc, time::Duration};
 use tokio::{
@@ -65,13 +65,19 @@ struct Share {
     /// Maximum capture rate in frames per second (1–240).
     #[arg(long, default_value_t = capture::DEFAULT_FPS, value_parser = capture::parse_fps)]
     fps: u32,
-    /// Maximum capture dimension in pixels.
-    #[arg(long, default_value_t = DEFAULT_EDGE, value_parser = clap::value_parser!(u32).range(64..=2560))]
+    /// Optimize continuous video playback in the selected window or pane.
+    #[arg(long, conflicts_with = "lossless")]
+    video: bool,
+    /// Preserve every source pixel, including during photographic motion.
+    #[arg(long)]
+    lossless: bool,
+    /// Maximum capture dimension in pixels (smaller sources retain their native size).
+    #[arg(long, default_value_t = DEFAULT_EDGE, value_parser = clap::value_parser!(u32).range(64..=pixels::MAX as i64))]
     edge: u32,
 }
 
 const DEFAULT_LISTEN: &str = "0.0.0.0:0";
-const DEFAULT_EDGE: u32 = 1920;
+const DEFAULT_EDGE: u32 = pixels::MAX as u32;
 
 #[derive(Args)]
 struct Listen {
@@ -186,6 +192,13 @@ async fn share(ui: &mut Ui, input: &mut Input, o: Share) -> Result<()> {
         frames,
         crop.map(|r| (r, bounds)),
         o.fps,
+        if o.video {
+            Content::Video
+        } else if o.lossless {
+            Content::Lossless
+        } else {
+            Content::Auto
+        },
         wire,
         |status| screen.borrow_mut().stats(status),
     );
@@ -298,7 +311,7 @@ async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
             Ok(())
         };
         tokio::select! {
-            r = stream::send(peer, frames, None, fps, wire, |_| Ok(())) => r,
+            r = stream::send(peer, frames, None, fps, Content::Auto, wire, |_| Ok(())) => r,
             r = echo => r,
         }
     });
@@ -371,6 +384,8 @@ async fn app(cli: Cli, piped: Option<Invite>) -> Result<()> {
                 network,
                 fps: capture::DEFAULT_FPS,
                 edge: DEFAULT_EDGE,
+                lossless: false,
+                video: false,
             }),
             _ => Action::Demo {
                 fps: capture::DEFAULT_FPS,
