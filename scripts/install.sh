@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the private xx release for the current user.
+# Install the public xx release for the current user.
 set -eu
 
 fail() { printf 'xx installer: %s\n' "$*" >&2; exit 1; }
@@ -42,31 +42,33 @@ linux_dependencies() {
 }
 
 main() {
-    tag=v0.3.0
+    version=0.3.1
+    base="https://raw.githubusercontent.com/Luthiraa/xx/dist-v$version"
     case "$(uname -s)/$(uname -m)" in
-        Darwin/arm64) platform=macos-arm64;;
-        Darwin/x86_64) platform=macos-x86_64;;
-        Linux/x86_64) platform=linux-x86_64;;
+        Darwin/arm64) platform=darwin-arm64;;
+        Darwin/x86_64) platform=darwin-x64;;
+        Linux/x86_64) platform=linux-x64;;
         Linux/aarch64|Linux/arm64) platform=linux-arm64;;
         *) fail 'no native archive for this platform; see the source build instructions in docs/GUIDE.md';;
     esac
-    have gh || fail 'install the GitHub CLI and sign in with an account that can read Luthiraa/xx'
+    have curl || fail 'install curl to download xx'
     binary_dir=${XX_BIN_DIR:-"$HOME/.local/bin"}
     data_dir=${XX_DATA_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/xx"}
     [ ! -d "$binary_dir/xx" ] || fail "$binary_dir/xx is a directory"
-    archive="xx-${tag#v}-$platform.tar.gz"
+    archive="$platform.tgz"
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/xx-install.XXXXXXXX")
     staged=''
     trap 'rm -rf "$tmp"; if [ -n "$staged" ]; then rm -f "$staged"; fi' EXIT
     trap 'exit 1' HUP INT TERM
-    gh release download "$tag" --repo github.com/Luthiraa/xx --pattern "$archive" --pattern SHA256SUMS --dir "$tmp" ||
-        fail "could not download $tag; check gh auth status and your access to Luthiraa/xx"
+    for file in SHA256SUMS "$archive"; do
+        curl -fsSL --retry 2 -o "$tmp/$file" "$base/$file" || fail "could not download $base/$file"
+    done
     expected=$(awk -v name="$archive" '$2 == name { print $1 }' "$tmp/SHA256SUMS")
     if have sha256sum; then digest=$(sha256sum "$tmp/$archive"); else digest=$(shasum -a 256 "$tmp/$archive"); fi
     [ "${digest%% *}" = "$expected" ] || fail "SHA-256 verification failed for $archive"
-    tar -xzf "$tmp/$archive" -C "$tmp" xx README.md docs/GUIDE.md THIRD-PARTY-NOTICES.txt
+    tar -xzf "$tmp/$archive" -C "$tmp" --strip-components=1 package/xx package/README.md package/docs/GUIDE.md package/THIRD-PARTY-NOTICES.txt
     case "$platform" in linux-*) linux_dependencies;; esac
-    [ "$("$tmp/xx" --version)" = "xx ${tag#v}" ] || fail "this executable could not run on this OS"
+    [ "$("$tmp/xx" --version)" = "xx $version" ] || fail "this executable could not run on this OS"
 
     mkdir -p "$binary_dir" "$data_dir/docs"
     install -m 644 "$tmp/README.md" "$tmp/THIRD-PARTY-NOTICES.txt" "$data_dir/"
@@ -75,7 +77,7 @@ main() {
     install -m 755 "$tmp/xx" "$staged"
     mv -f "$staged" "$binary_dir/xx"
     staged=''
-    printf 'Installed %s at %s/xx\n' "$tag" "$binary_dir"
+    printf 'Installed xx %s at %s/xx\n' "$version" "$binary_dir"
 
     case ":$PATH:" in *":$binary_dir:"*) return;; esac
     if [ -z "${XX_BIN_DIR:-}" ]; then

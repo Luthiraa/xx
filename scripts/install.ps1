@@ -1,18 +1,14 @@
 # Windows PowerShell 5.1+ or PowerShell 7. Run directly or as a downloaded script block.
 & {
     $ErrorActionPreference = 'Stop'
-    $version = '0.3.0'
-    $repository = 'github.com/Luthiraa/xx'
-    $archive = "xx-$version-windows-x86_64.zip"
+    $ProgressPreference = 'SilentlyContinue'
+    $version = '0.3.1'
+    $base = "https://raw.githubusercontent.com/Luthiraa/xx/dist-v$version"
+    $archive = 'win32-x64.tgz'
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     if ($env:OS -ne 'Windows_NT' -or $architecture -ne 'AMD64') {
         throw 'This xx archive requires x64 Windows.'
     }
-    $github = Get-Command gh -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (!$github) {
-        throw 'Install GitHub CLI and sign in with gh auth login to access the private xx release.'
-    }
-
     $bin = if ($env:XX_BIN_DIR) {
         [IO.Path]::GetFullPath($env:XX_BIN_DIR)
     } else {
@@ -22,9 +18,8 @@
     $pending = $null
     try {
         $null = New-Item -ItemType Directory -Path $temp
-        & $github.Source release download "v$version" --repo $repository --pattern $archive --pattern SHA256SUMS --dir $temp
-        if ($LASTEXITCODE -ne 0) {
-            throw "Could not download v$version from $repository. Check gh auth status and your repository access."
+        foreach ($name in @('SHA256SUMS', $archive)) {
+            Invoke-WebRequest -UseBasicParsing -Uri "$base/$name" -OutFile (Join-Path $temp $name)
         }
 
         $archivePath = Join-Path $temp $archive
@@ -34,12 +29,13 @@
             throw "SHA-256 verification failed for $archive."
         }
 
-        $unpacked = Join-Path $temp 'release'
-        Expand-Archive -LiteralPath $archivePath -DestinationPath $unpacked
+        & tar.exe -xzf $archivePath -C $temp package/xx.exe package/README.md package/docs/GUIDE.md package/THIRD-PARTY-NOTICES.txt
+        if ($LASTEXITCODE -ne 0) { throw "Could not unpack $archive." }
+        $unpacked = Join-Path $temp 'package'
         $binary = Join-Path $unpacked 'xx.exe'
         $identity = & $binary --version
         if ($LASTEXITCODE -ne 0 -or $identity -ne "xx $version") {
-            throw "The verified executable could not run as xx $version. Check that Windows and its x64 Visual C++ runtime are up to date."
+            throw "The verified executable could not run as xx $version on this device."
         }
 
         $null = [IO.Directory]::CreateDirectory($bin)

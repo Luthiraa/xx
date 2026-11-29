@@ -4,62 +4,44 @@ Start a direct, end-to-end encrypted conversation between two terminals. Both pe
 
 ## Installation
 
-The repository and release downloads are private. Sign in to GitHub CLI with an account that has read access (`gh auth login`). Then run the install command for your shell on each device. [Install commands](../README.md)
-
-The installer verifies the native archive against its SHA-256 manifest and installs the executable for the current user. Voice uses the operating system’s audio devices. The Linux installer checks for ALSA and GStreamer capture packages and installs missing dependencies through the system package manager on supported distributions. Wayland window selection requires a working desktop portal. Open a new terminal and run `xx --version`.
-
-### Manual download
-
-Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.3.0 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.3.0)
-
-| Device | Archive |
-| --- | --- |
-| macOS 14+ on Apple Silicon | `xx-0.3.0-macos-arm64.tar.gz` |
-| macOS 14+ on Intel | `xx-0.3.0-macos-x86_64.tar.gz` |
-| GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.3.0-linux-x86_64.tar.gz` |
-| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.3.0-linux-arm64.tar.gz` |
-| Windows on x86-64 | `xx-0.3.0-windows-x86_64.zip` |
-
-For example, on an Apple Silicon Mac, run these commands in the download directory. The first command prints the archive digest for comparison with its entry in `SHA256SUMS`.
+Install Node.js 18 or later with npm on each device. Run this command in PowerShell or a macOS or Linux terminal.
 
 ```sh
-shasum -a 256 xx-0.3.0-macos-arm64.tar.gz
-tar -xzf xx-0.3.0-macos-arm64.tar.gz
-./xx demo
+npm install --global https://raw.githubusercontent.com/Luthiraa/xx/dist-v0.3.1/xx.tgz
+xx --version
 ```
 
-On Linux or Intel macOS, substitute the matching archive name. Linux provides `sha256sum` for checking the digest. On Windows, use `Get-FileHash` and extract the ZIP, then run `.\xx.exe demo` from the extracted folder in PowerShell.
+The expected output is `xx 0.3.1`. npm installs a launcher and the matching native Rust binary. The public package includes the checksums for its platform downloads and works with npm installation scripts disabled. To remove it, run `npm uninstall --global @luthiraa/xx`. If a previous install takes precedence, use `Get-Command xx -All` in PowerShell or `type -a xx` in a shell to see which executable is running.
 
-The commands below use `xx` for an executable on your PATH. From the extracted folder, use `./xx` on macOS and Linux or `.\xx.exe` in PowerShell.
+Supported builds are macOS 14+ on Apple Silicon and Intel, GNU/Linux on ARM64 and x86-64, and Windows x64. The Linux binaries require glibc 2.34 or later and the ALSA runtime (`libasound.so.2`). Wayland window sharing also needs a desktop portal, PipeWire and GStreamer. [Capture requirements](#capture-and-display)
+
+### Install without Node.js
+
+The native installers download the archive for your system over HTTPS, verify its SHA-256 digest and install xx for the current user. The Linux installer can install missing audio and Wayland capture dependencies through the system package manager.
+
+**macOS or Linux**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Luthiraa/xx/v0.3.1/scripts/install.sh | sh
+```
+
+**Windows PowerShell**
+
+```powershell
+& ([scriptblock]::Create((Invoke-RestMethod 'https://raw.githubusercontent.com/Luthiraa/xx/v0.3.1/scripts/install.ps1')))
+```
+
+Open a new terminal and run `xx --version`. For manual installation, choose your platform’s `.tgz`, verify it against `SHA256SUMS`, and unpack it with `tar -xzf`. Run `./package/xx` on macOS or Linux, or `.\package\xx.exe` in PowerShell. [Public v0.3.1 archives and checksums](https://github.com/Luthiraa/xx/tree/dist-v0.3.1)
 
 ### Build from source
 
-Build with Rust 1.88 or later and your platform’s native build tools. Windows uses the MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. macOS uses Xcode Command Line Tools and the system SDK. Linux source builds need ALSA development headers and pkg-config.
-
-To install the viewer shown in the README recording, first sign in to GitHub CLI with repository access. Run these commands from a directory where you want to clone xx. They work in PowerShell, macOS, and Linux.
+Use Rust 1.88 or later. Windows needs the MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, and the Windows SDK. macOS needs Xcode Command Line Tools. Linux needs ALSA development headers and pkg-config.
 
 ```sh
-gh repo clone Luthiraa/xx
-cargo install --locked --path xx
+cargo install --git https://github.com/Luthiraa/xx.git --tag v0.3.1 --locked xx
 ```
 
-If you already have the repository, run `git pull --ff-only` on `main` and `cargo install --locked --path .` inside the checkout. Only the viewing machine needs the updated zoom and rendering code.
-
-To install the tagged v0.3.0 source instead, run this command with Git configured to read the private repository.
-
-```sh
-cargo install --git https://github.com/Luthiraa/xx.git --tag v0.3.0 --locked xx
-```
-
-To try the tagged version alongside an existing install, clone the private repository into a new folder with your signed-in GitHub CLI, then build. The same commands work in PowerShell, macOS, and Linux.
-
-```sh
-gh repo clone Luthiraa/xx xx-0.3.0 -- --branch v0.3.0 --depth 1
-cd xx-0.3.0
-cargo build --release --locked
-```
-
-On the host, run `./target/release/xx chat` (PowerShell: `.\target\release\xx.exe chat`). On the second machine run the same executable with `join`, paste the host’s complete invitation, and press Enter. Using the executable path selects the version you just built even if an older xx is on your PATH.
+To work from the latest checkout, clone the public repository with `git clone https://github.com/Luthiraa/xx.git`. From inside it, run `cargo install --locked --path .`.
 
 ## Run
 
