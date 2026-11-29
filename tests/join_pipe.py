@@ -26,51 +26,71 @@ def windows_join(program, ticket, listener):
             child.wait(timeout=10)
         finally:
             if child.poll() is None:
-                subprocess.run(["taskkill.exe", "/PID", str(child.pid), "/T", "/F"], check=False)
+                try:
+                    subprocess.run(["taskkill.exe", "/PID", str(child.pid), "/T", "/F"],
+                                   check=False, timeout=5)
+                finally:
+                    if child.poll() is None:
+                        child.kill()
 
 
 def unix_join(program, ticket, listener, piped):
-    import fcntl
     import pty
     import select
-    import termios
+    import signal
     import time
 
-    master, slave = pty.openpty()
-    try:
-        with subprocess.Popen(
-            [program, "join", "--renderer", "blocks"],
-            stdin=subprocess.PIPE if piped else slave, stdout=slave, stderr=slave,
-            start_new_session=True, preexec_fn=lambda: fcntl.ioctl(1, termios.TIOCSCTTY, 0),
-        ) as child:
-            screen = bytearray()
+    # forkpty gives the child a controlling terminal even when stdin is a pipe.
+    pipe = os.pipe() if piped else None
+    pid, master = pty.fork()
+    if pid == 0:
+        try:
+            if pipe:
+                os.dup2(pipe[0], 0)
+                os.close(pipe[0])
+                os.close(pipe[1])
+            os.execv(program, [program, "join", "--renderer", "blocks"])
+        finally:
+            os._exit(127)
 
-            def expect(marker):
-                deadline = time.monotonic() + 5
-                while marker not in screen:
-                    left = deadline - time.monotonic()
-                    if left <= 0 or not select.select([master], [], [], left)[0]:
-                        raise AssertionError(f"missing {marker!r} on the join screen")
-                    screen.extend(os.read(master, 65536))
+    screen = bytearray()
+
+    def expect(marker):
+        deadline = time.monotonic() + 5
+        while marker not in screen:
+            left = deadline - time.monotonic()
+            if left <= 0 or not select.select([master], [], [], left)[0]:
+                raise AssertionError(f"missing {marker!r} on the join screen")
+            screen.extend(os.read(master, 65536))
+
+    reaped = False
+    try:
+        if pipe:
+            os.close(pipe[0])
             try:
-                if piped:
-                    child.stdin.write(ticket.encode() + b"\r\n")
-                    child.stdin.close()
-                else:
-                    expect(b"Join a share")
-                    os.write(master, b"wrong clipboard value\r")
-                    expect(b"Try again")
-                    os.write(master, b"\x16\x1b[200~" + ticket.encode() + b"\x1b[201~\r")
-                expect(b"Connecting directly")
-                expect_handshake(listener)
-                child.wait(timeout=5)
-                assert ticket.rsplit("/", 1)[1].encode() not in screen
+                os.write(pipe[1], ticket.encode() + b"\r\n")
             finally:
-                if child.poll() is None:
-                    child.kill()
+                os.close(pipe[1])
+        else:
+            expect(b"Join a session")
+            os.write(master, b"wrong clipboard value\r")
+            expect(b"Try again")
+            os.write(master, b"\x16\x1b[200~" + ticket.encode() + b"\x1b[201~\r")
+        expect(b"Connecting directly")
+        expect_handshake(listener)
+        assert ticket.rsplit("/", 1)[1].encode() not in screen
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            if os.waitpid(pid, os.WNOHANG)[0]:
+                reaped = True
+                break
+            time.sleep(0.02)
+        assert reaped, "join stayed open after the peer disconnected"
     finally:
         os.close(master)
-        os.close(slave)
+        if not reaped:
+            os.kill(pid, signal.SIGKILL)
+            os.waitpid(pid, 0)
 
 
 if __name__ == "__main__":

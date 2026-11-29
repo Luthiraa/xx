@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1+ or PowerShell 7. Run directly or as a downloaded script block.
 & {
     $ErrorActionPreference = 'Stop'
-    $version = '0.2.2'
+    $version = '0.3.0'
     $repository = 'github.com/Luthiraa/xx'
     $archive = "xx-$version-windows-x86_64.zip"
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -72,7 +72,7 @@
         }
         $remaining = @($env:Path -split ';' | Where-Object { $_ -and $_ -ne $bin })
         $env:Path = (@($bin) + $remaining) -join ';'
-        Write-Host "Installed xx $version at $destination. Run xx demo to try it."
+        Write-Host "Installed xx $version at $destination. Run xx chat to start a conversation."
     } finally {
         if ($pending -and [IO.Directory]::Exists($pending)) { [IO.Directory]::Delete($pending, $true) }
         if ([IO.Directory]::Exists($temp)) { [IO.Directory]::Delete($temp, $true) }

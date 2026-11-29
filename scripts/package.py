@@ -74,9 +74,9 @@ def main():
         extracted = (stage / program).resolve()
         if subprocess.check_output([extracted, "--version"], text=True).strip() != identity:
             raise RuntimeError("archived executable reports a different version")
-        subprocess.run([sys.executable, "tests/join_pipe.py", extracted], check=True)
+        subprocess.run([sys.executable, "tests/join_pipe.py", extracted], check=True, timeout=45)
         if not windows:
-            subprocess.run([sys.executable, "tests/chat_pty.py", extracted], check=True)
+            subprocess.run([sys.executable, "tests/chat_pty.py", extracted, "--direct"], check=True, timeout=45)
         destination = args.output_dir / filename
         archive.replace(destination)
         print(destination)

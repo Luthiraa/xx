@@ -1,9 +1,9 @@
 [package]
 name = "xx"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Direct, encrypted terminal-to-terminal pixel sharing"
+description = "Direct, end-to-end encrypted terminal chat, voice and screen sharing"
 repository = "https://github.com/Luthiraa/xx"
 readme = "README.md"
 include = ["Cargo.toml", "Cargo.lock", "build.rs", "Info.plist", "src/**", "tests/**", "scripts/**", "README.md", "docs/GUIDE.md"]

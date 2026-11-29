@@ -218,7 +218,7 @@ async fn join(ui: &mut Ui, input: &mut Input, piped: Option<Invite>) -> Result<(
         let mut hint =
             "  Paste the sender's complete xx:// invitation, then press Enter. Input is hidden.";
         loop {
-            ui.page("Join a share", hint)?;
+            ui.page("Join a session", hint)?;
             if let Ok(invite) = Invite::parse(&input.invitation().await?) {
                 break invite;
             }

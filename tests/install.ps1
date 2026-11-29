@@ -25,14 +25,14 @@ try {
 @echo off
 if not "%~1"=="release" exit /b 2
 if not "%~2"=="download" exit /b 2
-if not "%~3"=="v0.2.2" exit /b 2
+if not "%~3"=="v0.3.0" exit /b 2
 :next
 if "%~1"=="" exit /b 2
 if "%~1"=="--dir" goto copy
 shift
 goto next
 :copy
-copy /y "%XX_TEST_RELEASE%\xx-0.2.2-windows-x86_64.zip" "%~2\" >nul || exit /b 1
+copy /y "%XX_TEST_RELEASE%\xx-0.3.0-windows-x86_64.zip" "%~2\" >nul || exit /b 1
 copy /y "%XX_TEST_RELEASE%\SHA256SUMS" "%~2\" >nul || exit /b 1
 exit /b 0
 '@ | Set-Content (Join-Path $env:XX_TEST_TOOLS 'gh.cmd') -Encoding ASCII
@@ -43,7 +43,7 @@ exit /b 0
     [IO.File]::WriteAllText($exe, 'old executable')
     & $installer
     $identity = & $exe --version
-    if ($LASTEXITCODE -ne 0 -or $identity -ne 'xx 0.2.2') { throw 'Installed binary failed to start.' }
+    if ($LASTEXITCODE -ne 0 -or $identity -ne 'xx 0.3.0') { throw 'Installed binary failed to start.' }
     if (!(Test-Path -LiteralPath (Join-Path $env:XX_BIN_DIR 'xx-docs\THIRD-PARTY-NOTICES.txt'))) { throw 'Notices missing.' }
 
     # The documented bootstrap executes script text. Check repeat installs in that form.

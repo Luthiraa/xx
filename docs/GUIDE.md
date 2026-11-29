@@ -1,30 +1,30 @@
 # Using xx
 
-Share a terminal window or pane as live pixels over a direct, end-to-end encrypted connection. Both people can chat and talk during the session. The sender keeps control of the shared window.
+Start a direct, end-to-end encrypted conversation between two terminals. Both people can type and enable voice. Screen sharing is a separate session for sending a window or pane as live pixels.
 
 ## Installation
 
 The repository and release downloads are private. Sign in to GitHub CLI with an account that has read access (`gh auth login`). Then run the install command for your shell on each device. [Install commands](../README.md)
 
-The installer verifies the native release archive against its SHA-256 manifest, installs the executable for the current user, and sets up FFmpeg for voice. On macOS it uses Homebrew when the audio tools are missing. On Debian/Ubuntu, Fedora, and Arch Linux it installs missing audio and GStreamer capture packages through the system package manager. Wayland window selection also requires a working desktop portal for the compositor. On Windows it uses WinGet when the audio tools are missing. Dependency installation may prompt for administrator access. Open a new terminal and run `xx --version` and `xx demo`.
+The installer verifies the native archive against its SHA-256 manifest and installs the executable for the current user. Voice uses the operating system’s audio devices. The Linux installer checks for ALSA and GStreamer capture packages and installs missing dependencies through the system package manager on supported distributions. Wayland window selection requires a working desktop portal. Open a new terminal and run `xx --version`.
 
 ### Manual download
 
-Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.2.2 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.2.2)
+Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.3.0 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.3.0)
 
 | Device | Archive |
 | --- | --- |
-| macOS 14+ on Apple Silicon | `xx-0.2.2-macos-arm64.tar.gz` |
-| macOS 14+ on Intel | `xx-0.2.2-macos-x86_64.tar.gz` |
-| GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.2.2-linux-x86_64.tar.gz` |
-| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.2.2-linux-arm64.tar.gz` |
-| Windows on x86-64 | `xx-0.2.2-windows-x86_64.zip` |
+| macOS 14+ on Apple Silicon | `xx-0.3.0-macos-arm64.tar.gz` |
+| macOS 14+ on Intel | `xx-0.3.0-macos-x86_64.tar.gz` |
+| GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.3.0-linux-x86_64.tar.gz` |
+| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.3.0-linux-arm64.tar.gz` |
+| Windows on x86-64 | `xx-0.3.0-windows-x86_64.zip` |
 
 For example, on an Apple Silicon Mac, run these commands in the download directory. The first command prints the archive digest for comparison with its entry in `SHA256SUMS`.
 
 ```sh
-shasum -a 256 xx-0.2.2-macos-arm64.tar.gz
-tar -xzf xx-0.2.2-macos-arm64.tar.gz
+shasum -a 256 xx-0.3.0-macos-arm64.tar.gz
+tar -xzf xx-0.3.0-macos-arm64.tar.gz
 ./xx demo
 ```
 
@@ -34,10 +34,10 @@ The commands below use `xx` for an executable on your PATH. From the extracted f
 
 ### Build from source
 
-Build with Rust 1.88 or later and a native C compiler. The macOS build uses the Xcode Command Line Tools for its ScreenCaptureKit bridge. With Cargo installed, this command builds the tagged release and installs the executable in Cargo’s binary directory.
+Build with Rust 1.88 or later and your platform’s native build tools. macOS uses Xcode Command Line Tools and the system SDK. Linux source builds need ALSA development headers and pkg-config. With Cargo installed, this command builds the tagged release and installs the executable in Cargo’s binary directory.
 
 ```sh
-cargo install --git https://github.com/Luthiraa/xx.git --tag v0.2.2 --locked xx
+cargo install --git https://github.com/Luthiraa/xx.git --tag v0.3.0 --locked xx
 ```
 
 To build in a local checkout instead, run the following commands.
@@ -51,23 +51,29 @@ On Windows, launch the local build with `.\target\release\xx.exe`.
 
 ## Run
 
-Run `xx` to open the menu. It offers **Share a window**, **Share a pane**, **Join with an invitation**, and **Local pixel preview**. Run the sender from a separate control window so the window you share stays usable.
+Run `xx` to open the menu. **Start a chat** is the first option.
+
+### Start a conversation
+
+1. On one device, run `xx chat`. Send the complete `xx://` invitation privately to the other person and keep the terminal open.
+2. On the other device, run `xx join`, paste the invitation at the hidden prompt, and press **Enter**. Both terminals open the conversation ready to type.
+3. Press **Enter** to send, **F2** to toggle your microphone, **F3** to toggle playback, and **Esc** to end the conversation. Both peers need v0.3.0 or later for a chat invitation.
+
+In PowerShell you can type `Get-Clipboard -Raw | xx join`, copy the invitation from the private message, then press **Enter**. This reads the invitation from the clipboard and keeps it out of the shell command line.
+
+### Share a screen
+
+Open a separate control terminal so the source window stays usable. You can also keep a chat running in its own terminal while sharing.
 
 1. Run `xx share` on the sender and select the terminal window. For a pane, run `xx share --pane`. Drag across the pane or click two opposite corners in the preview. Press **Enter** or click **Share** to confirm the outlined area. Press **R** or click **Reset** to start over.
 2. Send the complete invitation beginning with `xx://` privately to the viewer. It grants access to one session. Leave the sender on **Waiting for one viewer**.
 3. Run `xx join` on the viewer, paste the invitation at the hidden prompt, and press Enter. Either side can press **q** or **Ctrl+C** to end the session.
 
-On Windows, a v0.2.2 viewer can also read the invitation from the clipboard in PowerShell. This works with a v0.2.1 sender. Type the command below at the PowerShell prompt, copy the invitation from your private message, then return to PowerShell and press **Enter**.
-
-```powershell
-Get-Clipboard -Raw | xx join
-```
-
 `xx demo` runs both encrypted endpoints locally with an animated test image. Press **c** to try chat with a local echo. The demo uses no audio devices.
 
 ## Chat and voice
 
-Run `xx` 0.2.0 or later on both devices. After the viewer connects, either person can use the following controls in their `xx` terminal.
+In a screen-sharing session, peers running v0.2.0 or later can also use the following controls.
 
 | Key | Action |
 | --- | --- |
@@ -77,9 +83,11 @@ Run `xx` 0.2.0 or later on both devices. After the viewer connects, either perso
 | **s** or **F3** | Turn playback of the other person’s voice on or off. **F3** also works in chat. |
 | **q** outside chat or **Ctrl+C** | End the session on both devices. |
 
-Mic and sound both start off. For a two-way call, each person enables both. Recording uses `ffmpeg` and playback uses `ffplay` from the local PATH. macOS uses AVFoundation, Linux uses a PulseAudio-compatible source, and Windows uses DirectShow. To choose another microphone, set `XX_MICROPHONE` to its name (or AVFoundation index) before launching `xx`. [FFmpeg device documentation](https://ffmpeg.org/ffmpeg-devices.html)
+Voice opens the operating system’s default microphone and output device. To select a different input, set `XX_MICROPHONE` to its exact name or zero-based input index before starting xx. Mic and playback both start off. For a two-way call, each person enables both. The terminal displays the local microphone and playback state, and indicates when the other microphone is live. Grant the terminal access to the microphone if the operating system prompts.
 
-Chat, microphone status, voice audio and pixels share the invitation-authenticated TLS 1.3 connection. Voice uses 16 kHz mono audio in 20 ms blocks. Each terminal keeps up to 64 messages in memory for the session. Older versions of `xx` can still connect for screen sharing.
+Direct chat carries 48 kHz mono PCM in 5 ms blocks. A live mic uses about 768 kbit/s before TLS and transport overhead. Screen-sharing sessions use the existing 16 kHz, 20 ms voice format for compatibility. The native audio callback requests a 5 ms buffer where the device supports it. Drivers, device buffers, network transit and playback all add to call latency.
+
+Messages, microphone status, audio, and optional screen data use the authenticated TLS 1.3 connection. xx keeps up to 64 messages in memory per conversation. Older screen-sharing peers can continue to use their negotiated formats.
 
 ## Capture and display
 
@@ -92,14 +100,14 @@ Chat, microphone status, voice audio and pixels share the invitation-authenticat
 
 A pane is a fixed rectangle in the preview. Reselect it after rearranging splits or resizing the source window. To share a tab, keep it visible in the source window and run `xx` in another window. For exact bounds, use `xx share --window ID --crop X,Y,W,H`. `xx windows` lists IDs. Crop coordinates use capture pixels after scaling.
 
-Kitty renders changed areas of the image directly. iTerm2 and WezTerm receive inline PNG tiles for small changes. Tile edges align with both source pixels and terminal cells. Dense changes and window resizes redraw the whole image. Windows Terminal with SIXEL support, mlterm and other SIXEL viewers can render a 216-color raster. Other terminals use truecolor half-blocks at two samples per cell. Choose a renderer explicitly with `xx join --renderer kitty|iterm|sixel|blocks`. Run the viewer directly in its terminal emulator for full-resolution graphics.
+Kitty renders changed areas of the image directly. iTerm2 and WezTerm receive inline PNG tiles for small changes. Tile edges align with both source pixels and terminal cells. Dense changes and window resizes redraw the whole image. In PowerShell, the terminal emulator determines graphics quality. A SIXEL-capable Windows Terminal renders an adaptive palette of up to 256 colors for each region. It redraws small changes at their original position and copies existing cells when the scroll aligns with the image grid. Other SIXEL viewers use the adaptive palette too. Other terminals use truecolor half-blocks at two samples per cell. Choose a renderer explicitly with `xx join --renderer kitty|iterm|sixel|blocks`. Run the viewer directly in its terminal emulator for full-resolution graphics.
 
 ## Direct networking
 
-The sender prints a local address and an available TCP port by default. On the same LAN, the viewer needs a route to that address and permission through the sender’s firewall. Across networks, use reachable IPv6 or a TCP port forwarded to the sender. Two peers behind restrictive NATs without an inbound route cannot connect. xx runs without a relay, signaling service or account.
+The host includes a local address and an available TCP port in the invitation by default. On the same LAN, the viewer needs a route to that address and permission through the sender’s firewall. Across networks, use reachable IPv6 or a TCP port forwarded to the sender. Two peers behind restrictive NATs without an inbound route cannot connect. xx runs without a relay, signaling service or account.
 
 ```sh
-xx share --listen 0.0.0.0:49200 --advertise example.net:49200
+xx chat --listen 0.0.0.0:49200 --advertise example.net:49200
 xx share --listen '[::]:49200' --advertise '[2001:db8::42]:49200'
 ```
 
@@ -114,6 +122,25 @@ The endpoints negotiate their pixel format inside the pinned TLS 1.3 connection.
 Capture keeps the newest unsent frame. The sender adjusts how many updates may await acknowledgements, up to 32. When large updates slow down, it gradually increases the limit again to avoid a burst of stale frames. The viewer can decrypt one update ahead while drawing.
 
 Native Kitty can move existing pixels during scrolling and apply corrections in the same terminal update. Truecolor half-blocks and SIXEL with known cell dimensions repaint the cells covering changed regions. Idle sessions exchange a heartbeat each second. A transfer may take longer than 12 seconds while bytes keep arriving. An uninterrupted 12-second stall ends the session.
+
+### Chat input
+
+On an Apple Silicon Mac with a 120-column, 40-row pseudo-terminal and 20 pairs of messages in the transcript, v0.2.2 wrote a median of 3,119 bytes per keypress. With v0.3.0 the terminal received 64 bytes. Typing updates the composer line while the transcript stays in place. These figures measure terminal output over 32 keystrokes.
+
+### Windows Terminal graphics
+
+The table compares release builds generating SIXEL on Apple Silicon for a 192 × 56 Windows Terminal grid. The source was a 1920 × 1080 terminal image. The previous build used its fallback cell dimensions when Windows returned no pixel size. The new build uses Windows Terminal’s SIXEL grid. Color error was measured on the decoded 1080p raster against its reference, on a scale of 0–255 per RGB channel.
+
+| Measurement | v0.2.2 | v0.3.0 |
+| --- | ---: | ---: |
+| Bytes written for one cursor update | 397,173 | 1,781 |
+| Bytes written for a 20-pixel scroll | 391,038 | 15,405 |
+| Mean absolute channel error | 20.98 | 0.85 |
+| Median time to generate cursor output | 3.628 ms | 0.020 ms |
+| Median time to generate 20-pixel scroll output | 3.713 ms | 0.213 ms |
+| Median time to generate a full text repaint | 3.630 ms | 6.370 ms |
+
+Timings are medians over 16 paired samples after warmup. The full redraw fills 1920 × 1080 with the richer palette, up from the old fallback of 1536 × 864. These measurements exclude the emulator’s paint time and the physical display.
 
 ### 1080p measurements
 
@@ -141,4 +168,4 @@ A separate test fed a 120 Hz HD source through both TLS peers and Kitty 0.45’s
 
 ## Validation
 
-In a source checkout, run `cargo test --release --locked` for authentication, frame integrity, pane selection, chat, voice, backpressure, and disconnect checks. On macOS or Linux, `python3 tests/chat_pty.py ./target/release/xx` exercises chat and terminal restoration with the built executable. The TCP integration check needs permission to bind a loopback socket. On Linux, `xvfb-run -a cargo test --release --locked --test x11_capture -- --ignored` verifies idle capture, redraw, resize and window closure.
+In a source checkout, run `cargo test --release --locked` for authentication, frame integrity, pane selection, chat, voice, backpressure, and disconnect checks. On macOS or Linux, `python3 tests/chat_pty.py ./target/release/xx --direct` exercises a two-way conversation between separate processes and checks that both terminals return to their original modes on disconnect. The TCP integration check needs permission to bind a loopback socket. On Linux, `xvfb-run -a cargo test --release --locked --test x11_capture -- --ignored` verifies idle capture, redraw, resize and window closure.

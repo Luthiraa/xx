@@ -42,7 +42,7 @@ linux_dependencies() {
 }
 
 main() {
-    tag=v0.2.2
+    tag=v0.3.0
     case "$(uname -s)/$(uname -m)" in
         Darwin/arm64) platform=macos-arm64;;
         Darwin/x86_64) platform=macos-x86_64;;
@@ -91,7 +91,7 @@ main() {
             if ! grep -Fqx "$line" "$profile" 2>/dev/null; then printf '\n%s\n' "$line" >> "$profile"; fi
         fi
     fi
-    printf 'Try it now with "%s/xx" demo\n' "$binary_dir"
+    printf 'Try it now with "%s/xx" chat\n' "$binary_dir"
 }
 
 main "$@"

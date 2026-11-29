@@ -11,7 +11,7 @@ cp "$archive" "$root/assets/$name"
 cat > "$root/tools/gh" <<'MOCK'
 #!/bin/sh
 set -eu
-[ "$1" = release ] && [ "$2" = download ] && [ "$3" = v0.2.2 ] || exit 1
+[ "$1" = release ] && [ "$2" = download ] && [ "$3" = v0.3.0 ] || exit 1
 shift 3
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -30,7 +30,7 @@ export XX_FIXTURE="$root/assets" XX_BIN_DIR="$root/bin" XX_DATA_DIR="$root/data"
 export PATH="$root/tools:$XX_BIN_DIR:$PATH"
 sh scripts/install.sh
 sh scripts/install.sh
-[ "$("$XX_BIN_DIR/xx" --version)" = 'xx 0.2.2' ] && [ -s "$XX_DATA_DIR/docs/GUIDE.md" ]
+[ "$("$XX_BIN_DIR/xx" --version)" = 'xx 0.3.0' ] && [ -s "$XX_DATA_DIR/docs/GUIDE.md" ]
 printf 'invalid\n' > "$root/assets/SHA256SUMS"
 if sh scripts/install.sh; then echo 'corrupted checksum accepted' >&2; exit 1; fi
-[ "$("$XX_BIN_DIR/xx" --version)" = 'xx 0.2.2' ]
+[ "$("$XX_BIN_DIR/xx" --version)" = 'xx 0.3.0' ]
