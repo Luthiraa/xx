@@ -1,4 +1,5 @@
 use crate::{
+    peer::Invite,
     pixels::{Frame, Rect},
     render::{CLEAR, MINT, Mode, RESET, Renderer, viewport},
 };
@@ -483,19 +484,30 @@ impl Input {
         let mut s = String::new();
         loop {
             match self.event().await? {
-                Event::Paste(v) => s.push_str(v.trim()),
+                Event::Paste(v) => {
+                    let text = v.trim();
+                    if text.len() > Invite::MAX_INPUT - s.len() {
+                        return Ok(String::new());
+                    }
+                    s.push_str(text);
+                }
                 Event::Key(k) => match k.code {
-                    KeyCode::Enter if !s.is_empty() => return Ok(s),
+                    KeyCode::Enter => return Ok(s),
                     KeyCode::Backspace => {
                         s.pop();
                     }
-                    KeyCode::Char(c) if c.is_ascii_graphic() => s.push(c),
+                    KeyCode::Char(c)
+                        if c.is_ascii_graphic()
+                            && !k.modifiers.intersects(Modifiers::CONTROL | Modifiers::ALT) =>
+                    {
+                        s.push(c)
+                    }
                     _ => {}
                 },
                 _ => {}
             }
-            if s.len() > 1024 {
-                bail!("invitation too long")
+            if s.len() > Invite::MAX_INPUT {
+                return Ok(String::new());
             }
         }
     }

@@ -37,7 +37,7 @@ struct Cli {
 enum Action {
     /// Select a terminal window and invite one viewer.
     Share(Share),
-    /// Paste a private invitation to view a live stream.
+    /// Join using a private invitation from the hidden prompt or piped stdin.
     Join,
     /// List the window IDs available for sharing.
     Windows,
@@ -169,12 +169,20 @@ async fn watch<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 
         result = session::controls(&screen, input, local) => result,
     }
 }
-async fn join(ui: &mut Ui, input: &mut Input) -> Result<()> {
-    ui.page(
-        "Join a share",
-        "  Paste the private invitation and press Enter.\r\n  Input is hidden.",
-    )?;
-    let invite = Invite::parse(&input.invitation().await?)?;
+async fn join(ui: &mut Ui, input: &mut Input, piped: Option<Invite>) -> Result<()> {
+    let invite = if let Some(invite) = piped {
+        invite
+    } else {
+        let mut hint =
+            "  Paste the sender's complete xx:// invitation, then press Enter. Input is hidden.";
+        loop {
+            ui.page("Join a share", hint)?;
+            if let Ok(invite) = Invite::parse(&input.invitation().await?) {
+                break invite;
+            }
+            hint = "  Try again. Copy the whole xx:// invitation from the sender.\r\n  Paste it here and press Enter, or press Esc to cancel.";
+        }
+    };
     ui.page(
         "Connecting directly",
         &format!("  {}    q  cancel", invite.addr),
@@ -269,7 +277,7 @@ async fn demo(ui: &mut Ui, input: &mut Input, fps: u32) -> Result<()> {
         r = viewer => r,
     }
 }
-async fn app(cli: Cli) -> Result<()> {
+async fn app(cli: Cli, piped: Option<Invite>) -> Result<()> {
     if matches!(cli.cmd, Some(Action::Windows)) {
         for (id, title) in capture::list().await? {
             println!("{id:12} {}", title.replace(char::is_control, " "))
@@ -310,7 +318,7 @@ async fn app(cli: Cli) -> Result<()> {
     };
     match action {
         Action::Share(o) => share(&mut ui, &mut input, o).await,
-        Action::Join => join(&mut ui, &mut input).await,
+        Action::Join => join(&mut ui, &mut input, piped).await,
         Action::Demo { fps } => demo(&mut ui, &mut input, fps).await,
         Action::Windows => unreachable!(),
     }
@@ -334,12 +342,18 @@ fn run() -> Result<()> {
         return capture::native(&args[2..]);
     }
     let cli = Cli::parse_from(args);
+    let stdin = std::io::stdin();
+    let piped = if matches!(cli.cmd, Some(Action::Join)) && !stdin.is_terminal() {
+        Some(Invite::from_stdin(stdin.lock())?)
+    } else {
+        None
+    };
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
         .build()?
         .block_on(async {
-            tokio::select! {r=app(cli)=>r,r=interrupted()=>Ok(r?)}
+            tokio::select! {r=app(cli,piped)=>r,r=interrupted()=>Ok(r?)}
         })
 }
 fn peer_ended(result: Result<()>) -> Result<()> {

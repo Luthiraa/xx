@@ -46,6 +46,18 @@ pub struct Invite {
     key: [u8; 32],
 }
 impl Invite {
+    pub const MAX_INPUT: usize = 1024;
+
+    pub fn from_stdin(input: impl std::io::Read) -> Result<Self> {
+        use std::io::Read;
+        let mut text = String::new();
+        input
+            .take(Self::MAX_INPUT as u64 + 1)
+            .read_to_string(&mut text)
+            .context("reading the invitation from standard input")?;
+        Self::parse(&text)
+    }
+
     pub fn encode(&self) -> String {
         format!(
             "xx://{}/{}",
@@ -54,16 +66,22 @@ impl Invite {
         )
     }
     pub fn parse(s: &str) -> Result<Self> {
+        ensure!(s.len() <= Self::MAX_INPUT, "invitation too long");
         let (addr, token) = s
             .trim()
             .strip_prefix("xx://")
             .and_then(|s| s.split_once('/'))
-            .context("invalid invitation")?;
+            .context("expected the complete xx:// invitation from the sender")?;
         validate_addr(addr)?;
-        let bytes = URL_SAFE_NO_PAD
-            .decode(token)
-            .context("invalid invitation")?;
-        ensure!(bytes.len() == 64, "invalid invitation");
+        // Copying a wrapped terminal selection can insert physical line breaks in the key.
+        let token: String = token.lines().map(str::trim).collect();
+        ensure!(
+            token.len() == 86,
+            "incomplete or extra invitation text; copy the whole xx:// line"
+        );
+        let bytes = URL_SAFE_NO_PAD.decode(token).map_err(|_| {
+            anyhow::anyhow!("invalid invitation characters; copy the whole xx:// line")
+        })?;
         Ok(Self {
             addr: addr.into(),
             pin: bytes[..32].try_into()?,

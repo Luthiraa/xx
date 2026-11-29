@@ -163,6 +163,23 @@ async fn pinned_identity_and_viewer_credential() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn piped_invitation_handles_windows_line_endings_and_rejects_extra_text() -> Result<()> {
+    let ticket = Host::new("192.0.2.1:4321".into())?.ticket.encode();
+    let (prefix, token) = ticket.rsplit_once('/').unwrap();
+    let wrapped = format!("{prefix}/{}\r\n  {}\r\n", &token[..54], &token[54..]);
+    assert_eq!(Invite::from_stdin(wrapped.as_bytes())?.encode(), ticket);
+    for invalid in [
+        String::new(),
+        ticket[..ticket.len() - 1].into(),
+        format!("{ticket}\r\n{ticket}"),
+        format!("{ticket}{}", " ".repeat(Invite::MAX_INPUT)),
+    ] {
+        assert!(Invite::from_stdin(invalid.as_bytes()).is_err());
+    }
+    Ok(())
+}
 async fn connected_pair(
     protocol: &[u8],
 ) -> Result<(
