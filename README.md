@@ -10,16 +10,16 @@ pixels, messages, and audio travel directly between the two devices over TLS 1.3
 macOS or Linux</samp></p>
 
 ```sh
-gh api -H 'Accept: application/vnd.github.raw+json' 'repos/Luthiraa/xx/contents/scripts/install.sh?ref=v0.2.1' | sh
+gh api -H 'Accept: application/vnd.github.raw+json' 'repos/Luthiraa/xx/contents/scripts/install.sh?ref=v0.2.2' | sh
 ```
 
 <p><samp>Windows PowerShell</samp></p>
 
 ```powershell
-& ([scriptblock]::Create((gh api -H 'Accept: application/vnd.github.raw+json' 'repos/Luthiraa/xx/contents/scripts/install.ps1?ref=v0.2.1' | Out-String)))
+& ([scriptblock]::Create((gh api -H 'Accept: application/vnd.github.raw+json' 'repos/Luthiraa/xx/contents/scripts/install.ps1?ref=v0.2.2' | Out-String)))
 ```
 
-<p><samp>open a new terminal and try xx demo. <a href="docs/GUIDE.md#installation">installation details and source builds</a> · <a href="https://github.com/Luthiraa/xx/releases/tag/v0.2.1">release downloads</a></samp></p>
+<p><samp>open a new terminal and try xx demo. <a href="docs/GUIDE.md#installation">installation details and source builds</a> · <a href="https://github.com/Luthiraa/xx/releases/tag/v0.2.2">release downloads</a></samp></p>
 
 <p><samp>start the share in a separate terminal window on the sender<br>
 xx share --pane<br>
@@ -27,7 +27,13 @@ drag across the pane and press Enter. send the private invitation to one viewer.
 
 <p><samp>on the other device, paste the invitation after running<br>
 xx join<br>
-the viewer needs a direct route to the sender. on a home LAN, allow the incoming connection on the sender. <a href="docs/GUIDE.md#direct-networking">sharing across networks</a></samp></p>
+in Windows PowerShell, you can also copy the full invitation and type this command by hand</samp></p>
+
+```powershell
+Get-Clipboard -Raw | xx join
+```
+
+<p><samp>the viewer needs a direct route to the sender. on a home LAN, allow the incoming connection on the sender. <a href="docs/GUIDE.md#direct-networking">sharing across networks</a></samp></p>
 
 <p><samp>press c to chat, m to toggle your microphone, s to toggle playback, or q to disconnect. voice uses ffmpeg and ffplay. <a href="docs/GUIDE.md#chat-and-voice">chat and voice controls</a></samp></p>
 

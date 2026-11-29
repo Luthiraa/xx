@@ -10,21 +10,21 @@ The installer verifies the native release archive against its SHA-256 manifest, 
 
 ### Manual download
 
-Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.2.1 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.2.1)
+Download the archive for each device and extract it into a directory of your choice. These files and the `SHA256SUMS` manifest are attached to the release. [xx 0.2.2 downloads](https://github.com/Luthiraa/xx/releases/tag/v0.2.2)
 
 | Device | Archive |
 | --- | --- |
-| macOS 14+ on Apple Silicon | `xx-0.2.1-macos-arm64.tar.gz` |
-| macOS 14+ on Intel | `xx-0.2.1-macos-x86_64.tar.gz` |
-| GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.2.1-linux-x86_64.tar.gz` |
-| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.2.1-linux-arm64.tar.gz` |
-| Windows on x86-64 | `xx-0.2.1-windows-x86_64.zip` |
+| macOS 14+ on Apple Silicon | `xx-0.2.2-macos-arm64.tar.gz` |
+| macOS 14+ on Intel | `xx-0.2.2-macos-x86_64.tar.gz` |
+| GNU/Linux on x86-64 (built on Ubuntu 22.04) | `xx-0.2.2-linux-x86_64.tar.gz` |
+| GNU/Linux on ARM64 (built on Ubuntu 22.04) | `xx-0.2.2-linux-arm64.tar.gz` |
+| Windows on x86-64 | `xx-0.2.2-windows-x86_64.zip` |
 
 For example, on an Apple Silicon Mac, run these commands in the download directory. The first command prints the archive digest for comparison with its entry in `SHA256SUMS`.
 
 ```sh
-shasum -a 256 xx-0.2.1-macos-arm64.tar.gz
-tar -xzf xx-0.2.1-macos-arm64.tar.gz
+shasum -a 256 xx-0.2.2-macos-arm64.tar.gz
+tar -xzf xx-0.2.2-macos-arm64.tar.gz
 ./xx demo
 ```
 
@@ -37,7 +37,7 @@ The commands below use `xx` for an executable on your PATH. From the extracted f
 Build with Rust 1.88 or later and a native C compiler. The macOS build uses the Xcode Command Line Tools for its ScreenCaptureKit bridge. With Cargo installed, this command builds the tagged release and installs the executable in Cargo’s binary directory.
 
 ```sh
-cargo install --git https://github.com/Luthiraa/xx.git --tag v0.2.1 --locked xx
+cargo install --git https://github.com/Luthiraa/xx.git --tag v0.2.2 --locked xx
 ```
 
 To build in a local checkout instead, run the following commands.
@@ -54,8 +54,14 @@ On Windows, launch the local build with `.\target\release\xx.exe`.
 Run `xx` to open the menu. It offers **Share a window**, **Share a pane**, **Join with an invitation**, and **Local pixel preview**. Run the sender from a separate control window so the window you share stays usable.
 
 1. Run `xx share` on the sender and select the terminal window. For a pane, run `xx share --pane`. Drag across the pane or click two opposite corners in the preview. Press **Enter** or click **Share** to confirm the outlined area. Press **R** or click **Reset** to start over.
-2. Send the displayed invitation privately to the viewer. It grants access to one session.
+2. Send the complete invitation beginning with `xx://` privately to the viewer. It grants access to one session. Leave the sender on **Waiting for one viewer**.
 3. Run `xx join` on the viewer, paste the invitation at the hidden prompt, and press Enter. Either side can press **q** or **Ctrl+C** to end the session.
+
+On Windows, a v0.2.2 viewer can also read the invitation from the clipboard in PowerShell. This works with a v0.2.1 sender. Type the command below at the PowerShell prompt, copy the invitation from your private message, then return to PowerShell and press **Enter**.
+
+```powershell
+Get-Clipboard -Raw | xx join
+```
 
 `xx demo` runs both encrypted endpoints locally with an animated test image. Press **c** to try chat with a local echo. The demo uses no audio devices.
 

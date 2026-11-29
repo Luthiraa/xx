@@ -1,7 +1,7 @@
 # Windows PowerShell 5.1+ or PowerShell 7. Run directly or as a downloaded script block.
 & {
     $ErrorActionPreference = 'Stop'
-    $version = '0.2.1'
+    $version = '0.2.2'
     $repository = 'github.com/Luthiraa/xx'
     $archive = "xx-$version-windows-x86_64.zip"
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
