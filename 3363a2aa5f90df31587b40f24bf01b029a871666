@@ -1,0 +1,46 @@
+src/main.rs
+  s_fb10cd96446401::t_55571b38e91850 113,120,150-154,182,198,206,216,250,281,291,337,391,398-402,409,427-430,433,449
+src/render.rs
+  s_fb10cd96446401::t_e9cb7032886f1a 32,149,151,191,195,216-217,219-221,224,226,230,536
+  s_fb10cd96446401::t_9ae15dd563c54d 196-198
+src/peer.rs
+  s_fb10cd96446401::t_5795f13a30ee09 121,129
+  s_fb10cd96446401::t_bfdf8807368225 122-128
+src/ui.rs
+  s_fb10cd96446401::t_e9cb7032886f1a 236,345
+  s_fb10cd96446401::t_47e6d66306ad07 104
+  s_fb10cd96446401::t_9feb222707d3f7 237-238
+src/tests.rs
+  s_fb10cd96446401::t_e65aa034cb6ac3 323-327,329-330
+  s_fb10cd96446401::t_a01b5912889d44 3,198-199,281,288,328,475-476,539,554
+src/session.rs
+  s_fb10cd96446401::t_f179144df4fd31 151-153
+src/stream.rs
+  s_fb10cd96446401::t_e65aa034cb6ac3 269
+  s_fb10cd96446401::t_275713580745f2 16-32,187,190,194,203,206,240,266,271,277,291-292,344,352,394-395,401-402
+src/render/sixel.rs
+  s_fb10cd96446401::t_4df107af195c9e 235-250
+  s_fb10cd96446401::t_ed0aedbd4ea161 199-201,211-215,217-218,221
+  s_fb10cd96446401::t_48cf6333b5a95d 234
+  s_fb10cd96446401::t_40c1e99257d84c 251
+scripts/package-npm.py
+  s_fb10cd96446401::t_7e38417b72986d 5
+src/comms.rs
+  s_fb10cd96446401::t_c102172b9f327d 148,337
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "3363a2aa5f90df31587b40f24bf01b029a871666",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}

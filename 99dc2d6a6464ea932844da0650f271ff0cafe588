@@ -1,0 +1,21 @@
+Cargo.toml
+  s_fb10cd96446401::t_904d7fb2aa9cee 3
+Cargo.lock
+  s_fb10cd96446401::t_e89ce480476099 2462
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "99dc2d6a6464ea932844da0650f271ff0cafe588",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}

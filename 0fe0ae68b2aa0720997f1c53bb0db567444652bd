@@ -1,0 +1,41 @@
+build/.gitignore
+  s_fb10cd96446401::t_1b2b60cfc43e39 1-2
+docs/GUIDE.md
+  s_fb10cd96446401::t_c4d9587041a73b 44,169
+npm/.gitignore
+  s_fb10cd96446401::t_1b2b60cfc43e39 1-2
+build/build.rs
+  s_fb10cd96446401::t_a68cfc30caed3e 1,5-6,8
+  s_fb10cd96446401::t_1b2b60cfc43e39 2-4,7,9-10
+.cargo/config.toml
+  s_fb10cd96446401::t_1b2b60cfc43e39 1-2
+scripts/.gitignore
+  s_fb10cd96446401::t_1b2b60cfc43e39 1
+npm/README.md
+  s_fb10cd96446401::t_c4d9587041a73b 1-5
+scripts/package.py
+  s_fb10cd96446401::t_6ef802ce748616 26
+scripts/package-npm.py
+  s_fb10cd96446401::t_1b2b60cfc43e39 4-5,68
+tests/chat_pty.py
+  s_fb10cd96446401::t_5e4cc301d1f4e2 4,116-123
+Cargo.toml
+  s_fb10cd96446401::t_1b2b60cfc43e39 9
+  s_fb10cd96446401::t_c4d9587041a73b 10-15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0fe0ae68b2aa0720997f1c53bb0db567444652bd",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}

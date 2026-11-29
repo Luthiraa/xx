@@ -1,0 +1,22 @@
+README.md
+  s_fb10cd96446401::t_b00eaee6acc4e1 14,16,18
+docs/GUIDE.md
+  s_fb10cd96446401::t_b00eaee6acc4e1 14,25,31,34,38,41,99,114,116,122-139
+  s_fb10cd96446401::t_c566482811409c 140
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8e661c7280186184904b40807907e71eeb714164",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
