@@ -2,7 +2,7 @@
 & {
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'
-    $version = '0.3.1'
+    $version = '0.4.0'
     $base = "https://raw.githubusercontent.com/Luthiraa/xx/dist-v$version"
     $archive = 'win32-x64.tgz'
     $architecture = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }

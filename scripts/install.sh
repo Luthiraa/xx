@@ -42,7 +42,7 @@ linux_dependencies() {
 }
 
 main() {
-    version=0.3.1
+    version=0.4.0
     base="https://raw.githubusercontent.com/Luthiraa/xx/dist-v$version"
     case "$(uname -s)/$(uname -m)" in
         Darwin/arm64) platform=darwin-arm64;;

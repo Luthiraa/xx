@@ -1,12 +1,12 @@
 {
   "name": "xduet",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "lockfileVersion": 3,
   "requires": true,
   "packages": {
     "": {
       "name": "xduet",
-      "version": "0.3.1",
+      "version": "0.4.0",
       "cpu": [
         "arm64",
         "x64"
@@ -25,39 +25,39 @@
         "node": ">=18"
       },
       "optionalDependencies": {
-        "@luthiraa/xx-darwin-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/darwin-arm64.tgz",
-        "@luthiraa/xx-darwin-x64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/darwin-x64.tgz",
-        "@luthiraa/xx-linux-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/linux-arm64.tgz",
-        "@luthiraa/xx-linux-x64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/linux-x64.tgz",
-        "@luthiraa/xx-win32-x64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/win32-x64.tgz"
+        "@luthiraa/xx-darwin-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/darwin-arm64.tgz",
+        "@luthiraa/xx-darwin-x64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/darwin-x64.tgz",
+        "@luthiraa/xx-linux-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/linux-arm64.tgz",
+        "@luthiraa/xx-linux-x64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/linux-x64.tgz",
+        "@luthiraa/xx-win32-x64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/win32-x64.tgz"
       }
     },
     "node_modules/@luthiraa/xx-darwin-arm64": {
-      "version": "0.3.1",
+      "version": "0.4.0",
       "os": [
         "darwin"
       ],
       "cpu": [
         "arm64"
       ],
-      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/darwin-arm64.tgz",
-      "integrity": "sha512-IRsE6Yn6V8uAfQWzI8NIPlh955++/3UROPv/rStESujHl1PRBicbwwQMbn6h37n5ylwaZWNtp3wJBtEqKjiiAg==",
+      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/darwin-arm64.tgz",
+      "integrity": "sha512-BdQXAtToxzNMFKHlruwreZ6+C6etLIKOndzl+mlIdl961w5tHFagOiNo3bEwnpR8siuTFVPasR9W137WeZ7+Bw==",
       "optional": true
     },
     "node_modules/@luthiraa/xx-darwin-x64": {
-      "version": "0.3.1",
+      "version": "0.4.0",
       "os": [
         "darwin"
       ],
       "cpu": [
         "x64"
       ],
-      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/darwin-x64.tgz",
-      "integrity": "sha512-Gd+4yIYUMZsy54sp6niyJL35GhJNIkFR5rO11S8NDEpFOeCYe1pjne5wALfsMpxibDBvYbg4/boNAfcujDP+fw==",
+      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/darwin-x64.tgz",
+      "integrity": "sha512-SDhTk5TQ89eiSv9e30LPX9kh5n8ec/Vl5e8aklnSh60u++I0nZHZI0B9D7toxvY+reeY8Xeqd27LpH1SvXFcHA==",
       "optional": true
     },
     "node_modules/@luthiraa/xx-linux-arm64": {
-      "version": "0.3.1",
+      "version": "0.4.0",
       "os": [
         "linux"
       ],
@@ -67,12 +67,12 @@
       "libc": [
         "glibc"
       ],
-      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/linux-arm64.tgz",
-      "integrity": "sha512-X0H79Fzdrbg1gLmWCiztttXl/PtMM/y8GE8gnhYf3W7OB8tE6dfL9K67eavOZ+BFt7rRWQLhhasKHodKu1iFLQ==",
+      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/linux-arm64.tgz",
+      "integrity": "sha512-EfePHsbzSlXBe2D0mCQawDzgyJI3Ezn3LSMWQ5hVu3nF4XEU7c3Mfi0w7cWdHFDFAMuMSwxoL3sT+VEi0miPUw==",
       "optional": true
     },
     "node_modules/@luthiraa/xx-linux-x64": {
-      "version": "0.3.1",
+      "version": "0.4.0",
       "os": [
         "linux"
       ],
@@ -82,20 +82,20 @@
       "libc": [
         "glibc"
       ],
-      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/linux-x64.tgz",
-      "integrity": "sha512-6s7YQhhf2lkuVWIlZd8qNI2TREHcSoYSlQjAmwBcX16sewne9nlPVZ2lfazphuHXywSZYW0MOW95Ja4zPKbXTQ==",
+      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/linux-x64.tgz",
+      "integrity": "sha512-L9zvk1LVU0UKICncB/gFaXSMdOY/EwD9mbI7HLMOPSx1sDAgvRHF0Hg41Q2xsY8suFh9WU1d5ogBFHySzZdm9g==",
       "optional": true
     },
     "node_modules/@luthiraa/xx-win32-x64": {
-      "version": "0.3.1",
+      "version": "0.4.0",
       "os": [
         "win32"
       ],
       "cpu": [
         "x64"
       ],
-      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/win32-x64.tgz",
-      "integrity": "sha512-ZeUojW1uB7VnDBD3WTw4B9lyjPO6y5MdRz2NFLHP8e5Mgxk7o0zN0rHXFAJl2SmUABZxDpc1E1xH77aUmRA2pA==",
+      "resolved": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/win32-x64.tgz",
+      "integrity": "sha512-czF+DBI5TzMDESg0HLq9BnSFyZzz5JwUZ3qE1AgtrHUhQpgEBaR8ONy0oRDuHzBQowYMk6VLir8Pyo83JS3EAQ==",
       "optional": true
     }
   }

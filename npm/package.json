@@ -1,8 +1,8 @@
 {
   "name": "xduet",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Direct, end-to-end encrypted terminal chat, voice and screen sharing",
-  "repository": "github:Luthiraa/xx",
+  "repository": { "type": "git", "url": "git+https://github.com/Luthiraa/xx.git" },
   "license": "UNLICENSED",
   "publishConfig": { "access": "public" },
   "bin": { "xduet": "bin/xx.js", "xx": "bin/xx.js" },
@@ -11,10 +11,10 @@
   "os": ["darwin", "linux", "win32"],
   "cpu": ["arm64", "x64"],
   "optionalDependencies": {
-    "@luthiraa/xx-darwin-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/darwin-arm64.tgz",
-    "@luthiraa/xx-darwin-x64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/darwin-x64.tgz",
-    "@luthiraa/xx-linux-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/linux-arm64.tgz",
-    "@luthiraa/xx-linux-x64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/linux-x64.tgz",
-    "@luthiraa/xx-win32-x64": "https://raw.githubusercontent.com/Luthiraa/xx/85cff59ef2f3d19276c2039e0620401f5d968dae/win32-x64.tgz"
+    "@luthiraa/xx-darwin-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/darwin-arm64.tgz",
+    "@luthiraa/xx-darwin-x64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/darwin-x64.tgz",
+    "@luthiraa/xx-linux-arm64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/linux-arm64.tgz",
+    "@luthiraa/xx-linux-x64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/linux-x64.tgz",
+    "@luthiraa/xx-win32-x64": "https://raw.githubusercontent.com/Luthiraa/xx/7b453d64aad0bdc4e935b79a76821be056ef9ba5/win32-x64.tgz"
   }
 }
