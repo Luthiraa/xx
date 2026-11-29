@@ -1,0 +1,25 @@
+Cargo.toml
+  s_fb10cd96446401::t_9e17c1be88d8c0 43-45
+src/comms.rs
+  s_fb10cd96446401::t_580a49ca64afa7 1,37-42,45-46,52-60,63,74-85,90-91,101,105-106,130,187-200,202,204,211,215,242-243,256-278
+src/pixels.rs
+  s_fb10cd96446401::t_cb2227032b881a 4,22-32,94-104,106-107,109-142,145,279-295,414-417,419-422,425-427,429-452,673,692,694-697,701-703,718,735-737,747,786-814
+src/stream.rs
+  s_fb10cd96446401::t_71f570ffd830c9 16-56,210,221,224,228,238-239,297,311,314-328,336-337,340,344,353-423
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d560ad8d2ad6911dbbd85dcbce28ed2766df229a",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
