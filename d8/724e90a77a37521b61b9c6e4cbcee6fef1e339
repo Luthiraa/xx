@@ -1,0 +1,27 @@
+scripts/package-npm.py
+  s_fb10cd96446401::t_0bd7b4074b0d24 6
+npm-shrinkwrap.json
+  s_fb10cd96446401::t_0bd7b4074b0d24 2,8,21
+README.md
+  s_fb10cd96446401::t_0bd7b4074b0d24 1,7,10
+package.json
+  s_fb10cd96446401::t_0bd7b4074b0d24 2,8
+docs/GUIDE.md
+  s_fb10cd96446401::t_0bd7b4074b0d24 1,10-11,14
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "d8724e90a77a37521b61b9c6e4cbcee6fef1e339",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
