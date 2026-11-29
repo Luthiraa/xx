@@ -1,3 +1,5 @@
+mod sixel;
+
 use crate::pixels::{Frame, Patch, Rect};
 use anyhow::Result;
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -83,6 +85,7 @@ pub struct Renderer {
     buf: Vec<u8>,
     kitty_compose: bool,
     scratch_frame: bool,
+    windows_sixel: bool,
 }
 impl Renderer {
     pub fn new(mode: Mode) -> Self {
@@ -96,7 +99,19 @@ impl Renderer {
                 && env::var_os("TMUX").is_none()
                 && env::var_os("STY").is_none(),
             scratch_frame: false,
+            windows_sixel: env::var_os("WT_SESSION").is_some()
+                && env::var_os("TMUX").is_none()
+                && env::var_os("STY").is_none(),
         }
+    }
+    pub fn window_size(&self, mut s: WindowSize) -> WindowSize {
+        if self.mode == Mode::Sixel && self.windows_sixel {
+            // Windows Terminal's SIXEL grid is independent of font size and DPI.
+            // Win32 reports text dimensions only, including through ConPTY.
+            s.pixel_width = s.cols.checked_mul(10);
+            s.pixel_height = s.rows.checked_mul(20);
+        }
+        s
     }
     pub fn clear(&mut self, out: &mut impl Write) -> Result<()> {
         if self.mode == Mode::Kitty {
@@ -216,11 +231,21 @@ impl Renderer {
                     && size.cols > 0
                     && size.rows > 0;
                 let full = f.rect();
-                for &region in if known_cells {
+                let mut repaint = if known_cells {
                     regions
                 } else {
                     std::slice::from_ref(&full)
-                } {
+                };
+                let scroll = patch.filter(|p| {
+                    self.windows_sixel && known_cells && !resized && p.zstd && p.shift != 0
+                });
+                let strips;
+                if let Some((copy, corrections)) = scroll.and_then(|p| sixel_copy(b, f, p)) {
+                    self.buf.extend_from_slice(copy.as_bytes());
+                    strips = corrections;
+                    repaint = &strips;
+                }
+                for &region in repaint {
                     let cells = dirty_cells(b, f, region);
                     move_to(&mut self.buf, cells.x, cells.y)?;
                     let area = Rect {
@@ -229,7 +254,7 @@ impl Renderer {
                         w: cells.w * cw,
                         h: cells.h * ch,
                     };
-                    sixel(&mut self.buf, f, b.w * cw, b.h * ch, area)?;
+                    sixel::draw(&mut self.buf, f, b.w * cw, b.h * ch, area)?;
                 }
             }
             Mode::Blocks | Mode::Auto => {
@@ -403,6 +428,55 @@ fn scroll_strips(p: &Patch) -> Option<Vec<Rect>> {
     (changed * 4 <= p.r.h).then_some(strips)
 }
 
+// Windows Terminal copies the SIXEL image data along with cells in DECCRA.
+// Fractional cell moves must be rasterized to preserve the original sampling.
+fn sixel_copy(b: Rect, f: &Frame, p: &Patch) -> Option<(String, Vec<Rect>)> {
+    let r = p.r;
+    let dist = usize::from(p.shift.unsigned_abs());
+    if !(dist * b.h).is_multiple_of(f.h) || dist >= r.h {
+        return None;
+    }
+    let mut corrections = scroll_strips(p)?;
+    // The copy includes whole cells around the changed bounds. Restore any
+    // stationary pixels inside those border cells from the decoded frame.
+    for (aligned, edge) in [
+        ((r.x * b.w).is_multiple_of(f.w), Rect { w: 1, ..r }),
+        (
+            ((r.x + r.w) * b.w).is_multiple_of(f.w),
+            Rect {
+                x: r.x + r.w - 1,
+                w: 1,
+                ..r
+            },
+        ),
+        ((r.y * b.h).is_multiple_of(f.h), Rect { h: 1, ..r }),
+        (
+            ((r.y + r.h) * b.h).is_multiple_of(f.h),
+            Rect {
+                y: r.y + r.h - 1,
+                h: 1,
+                ..r
+            },
+        ),
+    ] {
+        if !aligned {
+            corrections.push(edge);
+        }
+    }
+    let cells = dirty_cells(b, f, r);
+    let top = b.y + cells.y + 1;
+    let left = b.x + cells.x + 1;
+    let right = left + cells.w - 1;
+    let shift = dist * b.h / f.h;
+    let src = if p.shift > 0 { top + shift } else { top };
+    let dst = if p.shift > 0 { top } else { top + shift };
+    let bottom = src + cells.h - shift - 1;
+    Some((
+        format!("\x1b[{src};{left};{bottom};{right};0;{dst};{left};0$v"),
+        corrections,
+    ))
+}
+
 fn kitty_image(out: &mut Vec<u8>, bounds: Rect, root: bool, r: Rect, pixels: &[u8]) -> Result<()> {
     let mut cmd = if root {
         format!("a=T,i={ID},p=1,c={},r={},C=1", bounds.w, bounds.h)
@@ -426,58 +500,6 @@ fn kitty_image(out: &mut Vec<u8>, bounds: Rect, root: bool, r: Rect, pixels: &[u
             cmd.clear();
         }
     }
-    Ok(())
-}
-
-fn sixel(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect) -> Result<()> {
-    write!(out, "\x1bP0;1;0q\"1;1;{};{}", area.w, area.h)?;
-    let mut defined = [false; 216];
-    let mut masks = vec![0u8; 216 * area.w];
-    let samples: Vec<_> = (area.x..area.x + area.w)
-        .map(|x| (2 * x + 1) * f.w / (2 * w))
-        .collect();
-    for y in (0..area.h).step_by(6) {
-        let mut ends = [0; 216];
-        for bit in 0..6.min(area.h - y) {
-            let sy = (2 * (area.y + y + bit) + 1) * f.h / (2 * h);
-            for (x, &sx) in samples.iter().enumerate() {
-                let i = (sy * f.w + sx) * 3;
-                let q = |n: usize| (usize::from(f.rgb[i + n]) + 25) / 51;
-                let k = q(0) * 36 + q(1) * 6 + q(2);
-                masks[k * area.w + x] |= 1 << bit;
-                ends[k] = x + 1;
-            }
-        }
-        for (k, end) in ends.into_iter().enumerate().filter(|&(_, end)| end != 0) {
-            write!(out, "#{k}")?;
-            if !defined[k] {
-                write!(out, ";2;{};{};{}", k / 36 * 20, k / 6 % 6 * 20, k % 6 * 20)?;
-                defined[k] = true
-            }
-            let line = &mut masks[k * area.w..k * area.w + end];
-            let mut x = 0;
-            while x < end {
-                let start = x;
-                let mask = line[x];
-                while x < end && line[x] == mask {
-                    x += 1
-                }
-                let n = x - start;
-                if n > 3 {
-                    write!(out, "!{n}")?;
-                    out.push(mask + 63)
-                } else {
-                    out.extend(std::iter::repeat_n(mask + 63, n))
-                }
-            }
-            line.fill(0);
-            out.push(b'$');
-        }
-        if y + 6 < area.h {
-            out.push(b'-')
-        }
-    }
-    out.extend_from_slice(b"\x1b\\");
     Ok(())
 }
 
@@ -606,6 +628,64 @@ mod tests {
                 assert!(text.matches('▀').count() < 150);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn windows_sixel_uses_virtual_cells_and_restores_scroll_edges() -> Result<()> {
+        let mut renderer = Renderer::new(Mode::Sixel);
+        renderer.windows_sixel = true;
+        let size = renderer.window_size(WindowSize {
+            cols: 8,
+            rows: 12,
+            pixel_width: None,
+            pixel_height: None,
+        });
+        assert_eq!((size.pixel_width, size.pixel_height), (Some(80), Some(240)));
+        let f = Frame {
+            w: 80,
+            h: 200,
+            rgb: vec![0; 80 * 200 * 3],
+        };
+        let area = Rect {
+            x: 2,
+            y: 3,
+            w: 74,
+            h: 191,
+        };
+        let mut p = f.encode(area)?;
+        p.zstd = true;
+        renderer.draw(&mut std::io::sink(), size, &f, None)?;
+        for shift in [20i16, -20] {
+            p.shift = shift;
+            p.data = vec![0; area.h.div_ceil(8)];
+            let exposed = if shift > 0 { 171..191 } else { 0..20 };
+            for y in exposed {
+                p.data[y / 8] |= 1 << (y % 8);
+            }
+            let mut out = Vec::new();
+            renderer.draw(&mut out, size, &f, Some(&p))?;
+            let s = std::str::from_utf8(&out)?;
+            let cmd = if shift > 0 {
+                "\x1b[3;1;11;8;0;2;1;0$v"
+            } else {
+                "\x1b[2;1;10;8;0;3;1;0$v"
+            };
+            assert!(s.starts_with(cmd));
+            for edge in [
+                "\x1b[2;1H\x1bP0;1;0q\"1;1;10;200",
+                "\x1b[2;8H\x1bP0;1;0q\"1;1;10;200",
+                "\x1b[2;1H\x1bP0;1;0q\"1;1;80;20",
+                "\x1b[11;1H\x1bP0;1;0q\"1;1;80;20",
+            ] {
+                assert!(s.contains(edge));
+            }
+        }
+        p.shift = 1;
+        let mut out = Vec::new();
+        renderer.draw(&mut out, size, &f, Some(&p))?;
+        assert!(!out.windows(2).any(|w| w == b"$v"));
+        assert!(std::str::from_utf8(&out)?.contains("q\"1;1;80;200"));
         Ok(())
     }
 

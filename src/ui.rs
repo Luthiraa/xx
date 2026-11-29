@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail};
 use std::{io::Write, time::Duration};
 use termina::{
     Event, PlatformTerminal, Terminal, WindowSize,
-    escape::csi::{Csi, Window},
     event::{KeyCode, KeyEventKind, Modifiers, MouseButton, MouseEventKind},
 };
 use tokio::sync::mpsc;
@@ -28,7 +27,6 @@ fn fit_line(text: &str, columns: usize) -> (&str, usize) {
 pub struct Ui {
     term: PlatformTerminal,
     pub renderer: Renderer,
-    cell: Option<(u16, u16)>,
 }
 pub struct Input(mpsc::Receiver<Event>);
 const RESTORE: &str =
@@ -56,28 +54,11 @@ impl Ui {
         let mut ui = Self {
             term,
             renderer: Renderer::new(mode),
-            cell: None,
         };
         ui.term.set_panic_hook(|out| {
             let _ = out.write_all(RESTORE.as_bytes());
         });
         write!(ui.term, "\x1b[?1049h\x1b[?25l\x1b[?2004h{CLEAR}")?;
-        if ui.renderer.mode == Mode::Sixel {
-            write!(ui.term, "\x1b[16t")?;
-            ui.term.flush()?;
-            let filter = |e: &Event| matches!(e,Event::Csi(Csi::Window(w)) if matches!(**w,Window::ReportCellSizePixelsResponse{..}));
-            if ui.term.poll(filter, Some(Duration::from_millis(120)))?
-                && let Event::Csi(Csi::Window(response)) = ui.term.read(filter)?
-                && let Window::ReportCellSizePixelsResponse {
-                    width: Some(w),
-                    height: Some(h),
-                } = *response
-                && (1..=256).contains(&w)
-                && (1..=256).contains(&h)
-            {
-                ui.cell = Some((w as u16, h as u16))
-            }
-        }
         ui.term.flush()?;
         let reader = ui.term.event_reader();
         let (tx, rx) = mpsc::channel(64);
@@ -98,11 +79,7 @@ impl Ui {
         if s.rows == 0 {
             s.rows = 24
         }
-        if let Some((cw, ch)) = self.cell {
-            s.pixel_width = s.cols.checked_mul(cw);
-            s.pixel_height = s.rows.checked_mul(ch)
-        }
-        Ok(s)
+        Ok(self.renderer.window_size(s))
     }
     pub fn page(&mut self, title: &str, body: &str) -> Result<()> {
         write!(
