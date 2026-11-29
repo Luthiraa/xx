@@ -650,7 +650,7 @@ mod tests {
             (14, 49, 320, "100;100;100"),
         ] {
             assert!(s.contains(&format!(
-                "\x1b[{row};{col}H\x1bP0;1;0q\"1;1;{w};240#0;2;{color}!{w}~"
+                "\x1b[{row};{col}H\x1bP0;1;0q\"1;1;{w};240#0;2;{color}#0!{w}~"
             )));
         }
         assert_eq!(s.matches("\x1bP").count(), 4);

@@ -185,12 +185,13 @@ pub(super) fn draw(out: &mut Vec<u8>, f: &Frame, w: usize, h: usize, area: Rect)
             .enumerate()
             .filter(|(k, v)| *k == 0 || !v.is_empty())
         {
-            write!(out, "#{k}")?;
             if !defined[k] {
                 let [r, g, b] = palette.rgb[k].map(|v| (u16::from(v) * 100 + 127) / 255);
-                write!(out, ";2;{r};{g};{b}")?;
+                write!(out, "#{k};2;{r};{g};{b}")?;
                 defined[k] = true;
             }
+            // Some xterm versions treat defining and selecting a color as separate commands.
+            write!(out, "#{k}")?;
             if k == 0 {
                 run(out, (1 << rows.len()) - 1, area.w)?;
             } else {
@@ -261,7 +262,7 @@ mod tests {
         let mut output = Vec::new();
         draw(&mut output, &f, f.w, f.h, f.rect()).unwrap();
         let s = std::str::from_utf8(&output).unwrap();
-        assert!(s.contains("#0;2;7;9;13"));
+        assert!(s.contains("#0;2;7;9;13#0"));
         assert!(s.contains(";2;11;13;17"));
         assert!(s.contains(";2;94;25;7"));
     }

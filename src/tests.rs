@@ -440,7 +440,7 @@ fn terminal_fallbacks_repaint_only_the_changed_cells() -> Result<()> {
         let s = std::str::from_utf8(&out)?;
         assert!(s.starts_with("\x1b[3;4H"));
         if mode == Mode::Sixel {
-            assert!(s.contains("q\"1;1;8;16#0;2;100;0;0!8~$-#0!8~$-#0!8N$"));
+            assert!(s.contains("q\"1;1;8;16#0;2;100;0;0#0!8~$-#0!8~$-#0!8N$"));
         } else {
             assert!(s.contains("38;2;255;0;0m") && s.contains("48;2;255;0;0m"));
             assert_eq!(s.matches('▀').count(), 1);
