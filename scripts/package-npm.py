@@ -3,7 +3,7 @@
 Commit the platform archives first, then pin the optional dependency URLs in
 package.json to that commit. Run this script again, copy npm-shrinkwrap.json
 from the output directory into the checkout, and run npm pack. Distribute
-the resulting launcher as xx.tgz alongside the archives in dist-v<VERSION>.
+the resulting launcher as xduet.tgz in npm-xduet-v<VERSION>.
 """
 
 import argparse

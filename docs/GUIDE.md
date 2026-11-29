@@ -1,4 +1,4 @@
-# Using xx
+# Using xduet
 
 Start a direct, end-to-end encrypted conversation between two terminals. Both people can type and enable voice. Screen sharing is a separate session for sending a window or pane as live pixels.
 
@@ -7,11 +7,11 @@ Start a direct, end-to-end encrypted conversation between two terminals. Both pe
 Install Node.js 18 or later with npm on each device. Run this command in PowerShell or a macOS or Linux terminal.
 
 ```sh
-npm install --global https://raw.githubusercontent.com/Luthiraa/xx/dist-v0.3.1/xx.tgz
-xx --version
+npm install --global https://raw.githubusercontent.com/Luthiraa/xx/npm-xduet-v0.3.1/xduet.tgz
+xduet --version
 ```
 
-The expected output is `xx 0.3.1`. npm installs a launcher and the matching native Rust binary. The public package includes the checksums for its platform downloads and works with npm installation scripts disabled. To remove it, run `npm uninstall --global @luthiraa/xx`. If a previous install takes precedence, use `Get-Command xx -All` in PowerShell or `type -a xx` in a shell to see which executable is running.
+The npm package provides both `xduet` and `xx`. Both launch the same native Rust binary and report `xx 0.3.1`. If you installed the previous npm package, run `npm uninstall --global @luthiraa/xx` before installing xduet so npm can replace the old `xx` command. To remove xduet, run `npm uninstall --global xduet`.
 
 Supported builds are macOS 14+ on Apple Silicon and Intel, GNU/Linux on ARM64 and x86-64, and Windows x64. The Linux binaries require glibc 2.34 or later and the ALSA runtime (`libasound.so.2`). Wayland window sharing also needs a desktop portal, PipeWire and GStreamer. [Capture requirements](#capture-and-display)
 

@@ -1,11 +1,11 @@
 {
-  "name": "@luthiraa/xx",
+  "name": "xduet",
   "version": "0.3.1",
   "description": "Direct, end-to-end encrypted terminal chat, voice and screen sharing",
   "repository": "github:Luthiraa/xx",
   "license": "UNLICENSED",
   "publishConfig": { "access": "public" },
-  "bin": { "xx": "bin/xx.js" },
+  "bin": { "xduet": "bin/xx.js", "xx": "bin/xx.js" },
   "files": ["bin/xx.js", "npm-shrinkwrap.json"],
   "engines": { "node": ">=18" },
   "os": ["darwin", "linux", "win32"],

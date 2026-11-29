@@ -1,13 +1,13 @@
-<p><samp><strong>xx</strong><br>
+<p><samp><strong>xduet</strong><br>
 private one-to-one terminal chat with voice and optional pixel screen sharing. peers connect directly over end-to-end encrypted TLS 1.3.</samp></p>
 
 <p><samp>install on both devices with npm (Node.js 18+). the same command works in PowerShell, macOS and Linux.</samp></p>
 
 ```sh
-npm install -g https://raw.githubusercontent.com/Luthiraa/xx/dist-v0.3.1/xx.tgz
+npm install -g https://raw.githubusercontent.com/Luthiraa/xx/npm-xduet-v0.3.1/xduet.tgz
 ```
 
-<p><samp>start a conversation with <strong>xx chat</strong> and send the invitation privately. on the other device, run <strong>xx join</strong>. both people can type immediately. press F2 for the mic, F3 for playback, or Esc to end the chat.</samp></p>
+<p><samp>start a conversation with <strong>xduet chat</strong> and send the invitation privately. on the other device, run <strong>xduet join</strong> and paste it. <strong>xx</strong> is the short command. press F2 for the mic, F3 for playback, or Esc to end the chat.</samp></p>
 
 [![A graphical calculator and a Vim editing session shared live with an xterm viewer](docs/media/screen-share.gif)](docs/media/screen-share.mp4?raw=1)
 
