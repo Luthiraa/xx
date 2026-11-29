@@ -1,0 +1,31 @@
+.github/workflows/release.yml
+  s_fb10cd96446401::t_434870653ef0fb 46-48
+Cargo.toml
+  s_fb10cd96446401::t_158d63d4641541 34
+src/capture/linux.rs
+  s_fb10cd96446401::t_b389830510da7f 12,16,117-128,151,154-160,167,170,175-183,204
+src/capture/mod.rs
+  s_fb10cd96446401::t_2d1a307e955a32 27-28,30-31,50,57-61,90,93-94,255-258
+src/capture/screen_capture.m
+  s_fb10cd96446401::t_302db624db1133 79,82-85
+src/main.rs
+  s_fb10cd96446401::t_1ac293f84dc3e0 107,109-112,116,119,121-122,144
+tests/x11_capture.rs
+  s_fb10cd96446401::t_398d2aa47bdfa5 1-109
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7b18e498c9e27cb63c6d990fd25abd569193450e",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}

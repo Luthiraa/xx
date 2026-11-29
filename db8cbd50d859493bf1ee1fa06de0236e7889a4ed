@@ -1,0 +1,46 @@
+npm-shrinkwrap.json
+  s_fb10cd96446401::t_24a4a08d371a4c 1-26,32-41,44-53,56-68,71-83,86-95,98-101
+  s_fb10cd96446401::t_53ec76638da523 27-31,42-43,54-55,69-70,84-85,96-97
+.gitignore
+  s_fb10cd96446401::t_4b7fbf4a381f04 3
+README.md
+  s_fb10cd96446401::t_f758e88b407c47 4,7,10,12-14
+scripts/package-npm.py
+  s_fb10cd96446401::t_23c9cf14e7e1fc 8-9,11-18,20-55,57-61,63-67,80-86,98-99,102-103,105-109
+  s_fb10cd96446401::t_ad06a3e1fe54ef 1-7
+  s_fb10cd96446401::t_e3dd6589b87763 10,19,56,62,68-79,87-97,100-101,104
+tests/install.sh
+  s_fb10cd96446401::t_9480d12845f023 2,11,16-19,23,25,31-36
+scripts/install.ps1
+  s_fb10cd96446401::t_d90451705b8b45 4-7,21-22,32-34,38
+bin/xx.js
+  s_fb10cd96446401::t_200ee687a6a97b 1-37
+scripts/install.sh
+  s_fb10cd96446401::t_d90451705b8b45 2,45-46,48-50,54,58,63-65,69,71,80
+docs/GUIDE.md
+  s_fb10cd96446401::t_175cd85cd1e54a 7,16,22,28
+  s_fb10cd96446401::t_f758e88b407c47 10-11,14,18,20,25,30-31,34-38,41,44
+package.json
+  s_fb10cd96446401::t_200ee687a6a97b 1-6,8,10-13,19-20
+  s_fb10cd96446401::t_faf25a8b6096c1 9
+  s_fb10cd96446401::t_ffb84747f78b75 7
+  s_fb10cd96446401::t_5551648e1b62f8 14-18
+tests/install.ps1
+  s_fb10cd96446401::t_9480d12845f023 11-19,22-24,27,33
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "db8cbd50d859493bf1ee1fa06de0236e7889a4ed",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}

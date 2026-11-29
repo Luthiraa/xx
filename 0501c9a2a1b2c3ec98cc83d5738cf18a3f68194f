@@ -1,0 +1,40 @@
+src/capture/windows.rs
+  s_fb10cd96446401::t_c2ca0cebb5dd2c 82-83,108-109,111-112,116
+  s_fb10cd96446401::t_183f9f38ef6da5 94
+scripts/package.py
+  s_fb10cd96446401::t_4bbe4ce3a7a980 12-13,29,32-33,41-46,58-59,66-67
+src/capture/macos.rs
+  s_fb10cd96446401::t_183f9f38ef6da5 335
+  s_fb10cd96446401::t_187287df0c87b3 137,150,270,361
+  s_fb10cd96446401::t_576efac2a6be38 287
+  s_fb10cd96446401::t_c217ed0c1c706f 127-132,139-140,145,153-157,265,320-323,352,356,363
+  s_fb10cd96446401::t_9c96ae674f0b8b 133-136,138,141-144,146-149,151-152
+src/capture/linux.rs
+  s_fb10cd96446401::t_36027dab340228 78
+.gitignore
+  s_fb10cd96446401::t_c53c213275cc24 5
+scripts/third_party_notices.py
+  s_fb10cd96446401::t_4bbe4ce3a7a980 23-26,29,33-34,38,40-43,67
+  s_fb10cd96446401::t_1a7e4c76378764 68
+src/capture/mod.rs
+  s_fb10cd96446401::t_d0a61082aad46a 67,75
+  s_fb10cd96446401::t_00b7378de9f5f8 14-17,31-45,50,69-71,115-117,119-129,136,140-141,144-146,150-153,155
+  s_fb10cd96446401::t_183f9f38ef6da5 46-49,132-135
+  s_fb10cd96446401::t_e27530b65366bc 51-52
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0501c9a2a1b2c3ec98cc83d5738cf18a3f68194f",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
