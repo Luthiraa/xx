@@ -1,0 +1,21 @@
+README.md
+  s_fb10cd96446401::t_92350421154b08 1,6-7,10
+SHA256SUMS
+  s_fb10cd96446401::t_422461d984cf4f 6
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "9e15776b186299c5752285cffa932ca7b0e5c2a2",
+  "prompts": {},
+  "sessions": {
+    "s_fb10cd96446401": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a21f26-c93e-7452-a6a7-720df4840577",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "Luthira <luthira.abeykoon@gmail.com>"
+    }
+  }
+}
