@@ -185,7 +185,6 @@ fn convert_bgr(
     Ok((ow, oh))
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn write_ppm((w, h): (usize, usize), rgb: &[u8]) -> Result<()> {
     use std::io::{self, Write};
     let mut out = io::stdout().lock();
@@ -195,7 +194,7 @@ fn write_ppm((w, h): (usize, usize), rgb: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows, target_os = "linux", test))]
+#[cfg(any(test, windows, target_os = "linux"))]
 fn convert_native_rows<const BPP: usize>(data: &[u8], stride: usize, width: usize, rgb: &mut [u8]) {
     for (src, dest) in data
         .chunks_exact(stride)
